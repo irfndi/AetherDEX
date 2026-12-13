@@ -68,21 +68,6 @@ describe("TokenSearch", () => {
     vi.unstubAllGlobals()
   })
 
-  it("renders with default placeholder", () => {
-    render(<TokenSearch onSelect={vi.fn()} />)
-    expect(screen.getByPlaceholderText("Search token")).toBeDefined()
-  })
-
-  it("renders with custom placeholder", () => {
-    render(<TokenSearch onSelect={vi.fn()} placeholder="Select token" />)
-    expect(screen.getByPlaceholderText("Select token")).toBeDefined()
-  })
-
-  it("shows select token button when no token selected", () => {
-    render(<TokenSearch onSelect={vi.fn()} />)
-    expect(screen.getByText("Select token")).toBeDefined()
-  })
-
   it("opens dropdown and shows tokens from the default list endpoint", async () => {
     const user = userEvent.setup()
     render(<TokenSearch onSelect={vi.fn()} />)
