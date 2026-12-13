@@ -35,6 +35,12 @@
   },
   "packageRules": [
     {
+      "description": "jsbi stays on the v3 line: @uniswap/v3-sdk, @uniswap/v4-sdk and @uniswap/sdk-core all depend on jsbi ^3.1.4 and exchange JSBI instances with direct consumers (apps/api quote-engine test oracle calls SwapMath.computeSwapStep with direct jsbi instances). JSBI v4 instances throw on numeric conversion inside computeSwapStep, breaking the quote-engine tests. Revisit only when the Uniswap SDKs move to jsbi v4 or native bigint.",
+      "matchPackageNames": ["jsbi"],
+      "matchUpdateTypes": ["major"],
+      "enabled": false
+    },
+    {
       "description": "ALL bun workspace updates -> one PR so the single root bun.lock is regenerated once (no per-directory PR storms). npm extracts the package.json manifests; bun handles bun.lock - both feed this group.",
       "matchManagers": ["bun", "npm"],
       "matchUpdateTypes": ["major", "minor", "patch", "pin", "digest", "replacement", "rollback"],
