@@ -4,7 +4,15 @@
  * R2 is cheaper than D1 for large archival data
  */
 
-import { Context, Effect, Layer } from "effect"
+import { Context, Data, Effect, Layer } from "effect"
+
+/** Typed R2 failure — the only error channel of R2StorageService operations. */
+export class R2Error extends Data.TaggedError("R2Error")<{
+  readonly message: string
+  readonly cause: unknown
+}> {}
+
+const r2Error = (message: string, cause: unknown): R2Error => new R2Error({ message, cause })
 
 export interface TradeRecord {
   txHash: string
@@ -135,14 +143,17 @@ export class R2StorageService extends Context.Service<R2StorageService>()("@aeth
       writeMonthlyArchive: (bucket: R2Bucket, period: ArchiveKey, trades: TradeRecord[]) =>
         Effect.gen(function* () {
           const jsonl = tradesToJsonl(trades)
-          const compressed = yield* Effect.promise(() => gzip(jsonl))
+          const compressed = yield* Effect.tryPromise({
+            try: () => gzip(jsonl),
+            catch: (e) => r2Error(`R2 gzip failed: ${String(e)}`, e),
+          })
           const key = archiveKey(period)
           const result = yield* Effect.tryPromise({
             try: () =>
               bucket.put(key, compressed, {
                 httpMetadata: { contentType: "application/gzip", contentEncoding: "gzip" },
               }),
-            catch: (e) => new Error(`R2 put failed: ${String(e)}`),
+            catch: (e) => r2Error(`R2 put failed: ${String(e)}`, e),
           })
           return {
             key: result.key,
@@ -160,7 +171,7 @@ export class R2StorageService extends Context.Service<R2StorageService>()("@aeth
       appendToArchive: (bucket: R2Bucket, period: ArchiveKey, newTrades: TradeRecord[]) =>
         Effect.tryPromise({
           try: () => serializeAppend(archiveKey(period), () => runAppend(bucket, archiveKey(period), newTrades)),
-          catch: (e) => new Error(`R2 append failed: ${String(e)}`),
+          catch: (e) => r2Error(`R2 append failed: ${String(e)}`, e),
         }),
 
       /**
@@ -171,15 +182,24 @@ export class R2StorageService extends Context.Service<R2StorageService>()("@aeth
           const key = archiveKey(period)
           const obj = yield* Effect.tryPromise({
             try: () => bucket.get(key),
-            catch: (e) => new Error(`R2 get failed: ${String(e)}`),
+            catch: (e) => r2Error(`R2 get failed: ${String(e)}`, e),
           })
           if (!obj) return []
 
-          const rawBytes = yield* Effect.promise(() => obj.arrayBuffer())
+          const rawBytes = yield* Effect.tryPromise({
+            try: () => obj.arrayBuffer(),
+            catch: (e) => r2Error(`R2 read failed: ${String(e)}`, e),
+          })
           const compressed = new Uint8Array(rawBytes)
-          const jsonl = yield* Effect.promise(() => gunzip(compressed))
+          const jsonl = yield* Effect.tryPromise({
+            try: () => gunzip(compressed),
+            catch: (e) => r2Error(`R2 gunzip failed: ${String(e)}`, e),
+          })
           const lines = jsonl.split("\n").filter((l) => l.trim().length > 0)
-          return lines.map((l) => JSON.parse(l) as TradeRecord)
+          return yield* Effect.try({
+            try: () => lines.map((l) => JSON.parse(l) as TradeRecord),
+            catch: (e) => r2Error(`R2 archive parse failed: ${String(e)}`, e),
+          })
         }),
 
       /**
@@ -189,7 +209,7 @@ export class R2StorageService extends Context.Service<R2StorageService>()("@aeth
         Effect.gen(function* () {
           const listed = yield* Effect.tryPromise({
             try: () => bucket.list({ prefix: "trades/" }),
-            catch: (e) => new Error(`R2 list failed: ${String(e)}`),
+            catch: (e) => r2Error(`R2 list failed: ${String(e)}`, e),
           })
           return listed.objects.map((o) => ({
             key: o.key,
@@ -206,7 +226,7 @@ export class R2StorageService extends Context.Service<R2StorageService>()("@aeth
           const key = archiveKey(period)
           yield* Effect.tryPromise({
             try: () => bucket.delete(key),
-            catch: (e) => new Error(`R2 delete failed: ${String(e)}`),
+            catch: (e) => r2Error(`R2 delete failed: ${String(e)}`, e),
           })
           return { key, deleted: true }
         }),

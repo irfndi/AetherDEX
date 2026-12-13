@@ -8,6 +8,7 @@
  */
 
 import { Effect, Layer } from "effect"
+import { SqlClient } from "effect/unstable/sql"
 import { createPublicClient, http, type PublicClient } from "viem"
 import { makeDbLayer } from "../db/client"
 import { parseChainId } from "../lib/chain-id"
@@ -23,6 +24,8 @@ import {
   type SubmissionResult,
 } from "../lib/keeper-signer"
 import { IndexerService, IndexerServiceLive, type IndexerSource } from "../services/indexer.service"
+import { KVCacheService } from "../services/kv"
+import { R2StorageService, type TradeRecord } from "../services/r2"
 import { MAX_TICK, MIN_TICK } from "../services/tick-bounds"
 import { buildIndexerChainConfig, isIndexerEnabled } from "./indexer-config"
 
@@ -667,63 +670,85 @@ export function evaluateTpSlTrigger(input: {
 
 // ─── Existing Handlers ──────────────────────────────────────────────────────
 
-async function handlePriceRefresh(
-  msg: PriceRefreshMessage,
-  env: { CACHE: KVNamespace; WEBSOCKET_HUB: DurableObjectNamespace; CHAIN_ID: string },
-): Promise<void> {
+type PriceRefreshEnv = { CACHE: KVNamespace; WEBSOCKET_HUB: DurableObjectNamespace; CHAIN_ID: string }
+
+const refreshOnePriceEffect = (token: string, env: PriceRefreshEnv, hub: DurableObjectStub) =>
+  Effect.gen(function* () {
+    const kvSvc = yield* KVCacheService
+
+    // Fetch from external price feed (fails closed to 0 — never fails the Effect).
+    const priceUsd = yield* fetchTokenPriceEffect(token, env.CHAIN_ID)
+    const updatedAt = Date.now()
+
+    // Store in KV with 60s TTL. Chain-scoped key (price:${chainId}:${token})
+    // matches the read/write paths in price.service.ts — an unprefixed key
+    // would collide across chains in the shared CACHE namespace.
+    yield* kvSvc.putRaw(
+      env.CACHE,
+      `price:${env.CHAIN_ID}:${token}`,
+      JSON.stringify({ tokenAddress: token, priceUsd, updatedAt }),
+      60,
+    )
+
+    // Publish the refresh to the WebSocket hub so connected clients (PriceTicker)
+    // actually receive live updates — without this the /ws/prices route is only a
+    // handshake and subscribers never get a price. Only broadcast VALID prices:
+    // fetchTokenPrice returns 0 on lookup failure, and replacing a ticker's last
+    // good value with $0 would be worse than no update at all.
+    if (priceUsd > 0) {
+      yield* Effect.tryPromise({
+        try: () =>
+          hub.fetch(
+            new Request("http://price-hub/price", {
+              method: "POST",
+              body: JSON.stringify({ tokenAddress: token, price: priceUsd, updatedAt }),
+            }),
+          ),
+        catch: (cause) => cause,
+      })
+    }
+  }).pipe(Effect.catch((error) => Effect.sync(() => console.error(`Failed to refresh price for ${token}:`, error))))
+
+async function handlePriceRefresh(msg: PriceRefreshMessage, env: PriceRefreshEnv): Promise<void> {
   console.log(`Refreshing prices for ${msg.tokens.length} tokens`)
 
   const hub = env.WEBSOCKET_HUB.get(env.WEBSOCKET_HUB.idFromName("price-hub"))
 
-  // Process tokens in bounded batches: each fetch has its own timeout, and
-  // concurrency is capped so a long queue message can't pile up unbounded
+  // Process tokens with bounded concurrency: each fetch has its own timeout,
+  // and concurrency is capped so a long queue message can't pile up unbounded
   // in-flight HTTP requests. Per-token failures never abort the batch.
-  for (let i = 0; i < msg.tokens.length; i += PRICE_REFRESH_CONCURRENCY) {
-    const batch = msg.tokens.slice(i, i + PRICE_REFRESH_CONCURRENCY)
-    await Promise.all(
-      batch.map(async (token) => {
-        try {
-          // Fetch from external price feed
-          const priceUsd = await fetchTokenPrice(token, env.CHAIN_ID)
-          const updatedAt = Date.now()
-
-          // Store in KV with 60s TTL. Chain-scoped key (price:${chainId}:${token})
-          // matches the read/write paths in price.service.ts — an unprefixed key
-          // would collide across chains in the shared CACHE namespace.
-          await env.CACHE.put(
-            `price:${env.CHAIN_ID}:${token}`,
-            JSON.stringify({ tokenAddress: token, priceUsd, updatedAt }),
-            { expirationTtl: 60 },
-          )
-
-          // Publish the refresh to the WebSocket hub so connected clients (PriceTicker)
-          // actually receive live updates — without this the /ws/prices route is only a
-          // handshake and subscribers never get a price. Only broadcast VALID prices:
-          // fetchTokenPrice returns 0 on lookup failure, and replacing a ticker's last
-          // good value with $0 would be worse than no update at all.
-          if (priceUsd > 0) {
-            await hub.fetch(
-              new Request("http://price-hub/price", {
-                method: "POST",
-                body: JSON.stringify({ tokenAddress: token, price: priceUsd, updatedAt }),
-              }),
-            )
-          }
-        } catch (error) {
-          console.error(`Failed to refresh price for ${token}:`, error)
-        }
-      }),
-    )
-  }
+  await runEffect(
+    Effect.forEach(msg.tokens, (token) => refreshOnePriceEffect(token, env, hub), {
+      concurrency: PRICE_REFRESH_CONCURRENCY,
+    }).pipe(Effect.provide(KVCacheService.layer)),
+  )
 }
 
 async function handleTradeSettlement(msg: TradeSettlementMessage, env: { DB: D1Database }): Promise<void> {
   console.log(`Settling trade ${msg.txHash}`)
 
   // Update transaction status in D1
-  await env.DB.prepare(`UPDATE transactions SET status = 'confirmed', updated_at = ? WHERE tx_hash = ?`)
-    .bind(Date.now(), msg.txHash)
-    .run()
+  await runEffect(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient
+      yield* sql`UPDATE transactions SET status = 'confirmed', updated_at = ${Date.now()} WHERE tx_hash = ${msg.txHash}`
+    }).pipe(Effect.provide(makeDbLayer(env.DB))),
+  )
+}
+
+interface ArchiveTradeRow {
+  tx_hash: string
+  user_address: string
+  pool_id: string
+  tx_type: string
+  token_in: string
+  token_out: string
+  amount_in: string
+  amount_out: string
+  amount_usd: number
+  block_number: number
+  block_timestamp: number
+  chain_id: number
 }
 
 async function handleTradeArchive(msg: TradeArchiveMessage, env: { DB: D1Database; STORAGE: R2Bucket }): Promise<void> {
@@ -733,41 +758,29 @@ async function handleTradeArchive(msg: TradeArchiveMessage, env: { DB: D1Databas
   const startOfMonth = new Date(msg.year, msg.month - 1, 1).getTime() / 1000
   const endOfMonth = new Date(msg.year, msg.month, 1).getTime() / 1000
 
-  const result = await env.DB.prepare(
-    `SELECT tx_hash, user_address, pool_id, tx_type, token_in, token_out,
-            amount_in, amount_out, amount_usd, block_number, block_timestamp
-     FROM transactions
-     WHERE block_timestamp >= ? AND block_timestamp < ? AND tx_type = 'swap'
-     ORDER BY block_timestamp ASC`,
-  )
-    .bind(startOfMonth, endOfMonth)
-    .all<{
-      tx_hash: string
-      user_address: string
-      pool_id: string
-      tx_type: string
-      token_in: string
-      token_out: string
-      amount_in: string
-      amount_out: string
-      amount_usd: number
-      block_number: number
-      block_timestamp: number
-    }>()
+  await runEffect(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient
+      const svc = yield* R2StorageService
 
-  if (!result.results || result.results.length === 0) {
-    console.log(`No trades to archive for ${msg.year}-${msg.month}`)
-    return
-  }
+      const rows = (yield* sql`
+        SELECT tx_hash, user_address, pool_id, tx_type, token_in, token_out,
+               amount_in, amount_out, amount_usd, block_number, block_timestamp, chain_id
+        FROM transactions
+        WHERE block_timestamp >= ${startOfMonth} AND block_timestamp < ${endOfMonth} AND tx_type = 'swap'
+        ORDER BY block_timestamp ASC
+      `) as unknown as readonly ArchiveTradeRow[]
 
-  // Convert to JSONL
-  const trades = `${result.results
-    .map((row) =>
-      JSON.stringify({
+      if (rows.length === 0) {
+        console.log(`No trades to archive for ${msg.year}-${msg.month}`)
+        return
+      }
+
+      const trades: TradeRecord[] = rows.map((row) => ({
         txHash: row.tx_hash,
         userAddress: row.user_address,
         poolId: row.pool_id,
-        txType: row.tx_type,
+        txType: row.tx_type as TradeRecord["txType"],
         tokenIn: row.token_in,
         tokenOut: row.token_out,
         amountIn: row.amount_in,
@@ -775,29 +788,23 @@ async function handleTradeArchive(msg: TradeArchiveMessage, env: { DB: D1Databas
         amountUsd: row.amount_usd,
         blockNumber: row.block_number,
         blockTimestamp: row.block_timestamp,
-      }),
-    )
-    .join("\n")}\n`
+        chainId: row.chain_id,
+      }))
 
-  // Compress and upload to R2
-  const blob = new Blob([trades], { type: "application/jsonl" })
-  const stream = blob.stream().pipeThrough(new CompressionStream("gzip"))
-  const compressed = await new Response(stream).arrayBuffer()
-  const key = `trades/${msg.year}/${String(msg.month).padStart(2, "0")}/trades.jsonl.gz`
+      // Compress and upload to R2 via the storage service.
+      const result = yield* svc.writeMonthlyArchive(env.STORAGE, { year: msg.year, month: msg.month }, trades)
 
-  await env.STORAGE.put(key, new Uint8Array(compressed), {
-    httpMetadata: { contentType: "application/gzip", contentEncoding: "gzip" },
-  })
-
-  console.log(`Archived ${result.results.length} trades to ${key}`)
+      console.log(`Archived ${rows.length} trades to ${result.key}`)
+    }).pipe(Effect.provide(makeDbLayer(env.DB)), Effect.provide(R2StorageService.layer)),
+  )
 }
 
-export async function fetchTokenPrice(
+const fetchTokenPriceEffect = (
   tokenAddress: string,
   chainId: string,
   timeoutMs: number = PRICE_FETCH_TIMEOUT_MS,
-): Promise<number> {
-  try {
+): Effect.Effect<number, never> =>
+  Effect.gen(function* () {
     // Resolve the CoinGecko platform for the chain. Unknown chains fail closed
     // (return 0) rather than silently hitting the Ethereum endpoint with a
     // token that belongs to a different chain.
@@ -806,15 +813,25 @@ export async function fetchTokenPrice(
       console.error(`CoinGecko has no platform for chain ${chainId} (token ${tokenAddress})`)
       return 0
     }
-    const res = await fetch(
-      `https://api.coingecko.com/api/v3/simple/token_price/${platform}?contract_addresses=${tokenAddress}&vs_currencies=usd`,
-      { signal: AbortSignal.timeout(timeoutMs) },
-    )
-    if (!res.ok) {
-      console.error(`CoinGecko returned ${res.status} for ${tokenAddress}`)
-      return 0
-    }
-    const data = (await res.json()) as Record<string, { usd?: number }>
+    const res = yield* Effect.tryPromise({
+      try: async () => {
+        const response = await fetch(
+          `https://api.coingecko.com/api/v3/simple/token_price/${platform}?contract_addresses=${tokenAddress}&vs_currencies=usd`,
+          { signal: AbortSignal.timeout(timeoutMs) },
+        )
+        if (!response.ok) {
+          console.error(`CoinGecko returned ${response.status} for ${tokenAddress}`)
+          return null
+        }
+        return response
+      },
+      catch: (cause) => cause,
+    })
+    if (res === null) return 0
+    const data = (yield* Effect.tryPromise({
+      try: () => res.json() as Promise<Record<string, { usd?: number }>>,
+      catch: (cause) => cause,
+    })) as Record<string, { usd?: number }>
     const entry = data[tokenAddress.toLowerCase()]
     const price = entry?.usd
     if (typeof price !== "number" || price <= 0) {
@@ -822,8 +839,16 @@ export async function fetchTokenPrice(
       return 0
     }
     return price
-  } catch (err) {
-    console.error(`fetchTokenPrice failed for ${tokenAddress}:`, err)
-    return 0
-  }
+  }).pipe(
+    Effect.catch((error) =>
+      Effect.sync(() => console.error(`fetchTokenPrice failed for ${tokenAddress}:`, error)).pipe(Effect.as(0)),
+    ),
+  )
+
+export async function fetchTokenPrice(
+  tokenAddress: string,
+  chainId: string,
+  timeoutMs: number = PRICE_FETCH_TIMEOUT_MS,
+): Promise<number> {
+  return runEffect(fetchTokenPriceEffect(tokenAddress, chainId, timeoutMs))
 }

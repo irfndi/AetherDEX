@@ -1,14 +1,22 @@
-import { Effect, Layer } from "effect"
+import { Data, Effect, Layer, Option } from "effect"
+import { SqlClient } from "effect/unstable/sql"
 import type { PublicClient } from "viem"
 import { makeDbLayer } from "../db/client"
 import { getIndexerCursor, setIndexerCursor } from "../db/queries"
 import { parseChainId } from "../lib/chain-id"
 import { runEffect } from "../lib/effect-bridge"
 import { IndexerService, IndexerServiceLive } from "../services/indexer.service"
+import { KVCacheService } from "../services/kv"
 import { V3LiquidityIndexer, V3LiquidityIndexerLive } from "../services/v3-liquidity-indexer.service"
 import { readVolumeAlertConfig, runVolumeAlertsTick, type VolumeAlertSink } from "../services/volume-alerts.service"
 import { buildIndexerChainConfig, isIndexerEnabled } from "./indexer-config"
 import { finalizedV3Head, nextV3IndexerRange, V3_INDEXER_NAME } from "./v3-indexer-cursor"
+
+/** Typed failure for a cron job that reached the scheduler boundary. */
+export class CronJobError extends Data.TaggedError("CronJobError")<{
+  readonly message: string
+  readonly cause: unknown
+}> {}
 
 function toScaledBigInt(value: number, decimals: number): bigint {
   const negative = value < 0
@@ -45,48 +53,32 @@ export interface CronEnv {
   TELEGRAM_CHAT_ID?: string
 }
 
+/**
+ * Run one cron job in the background, logging (never rethrowing) failures so a
+ * single broken tick can't wedge the scheduler. The job body itself runs as a
+ * fully-provided Effect program inside its exported wrapper.
+ */
+const scheduleCronJob = (ctx: ExecutionContext, logPrefix: string, job: () => Promise<void>): void => {
+  ctx.waitUntil(
+    runEffect(
+      Effect.tryPromise({
+        try: job,
+        catch: (cause) => new CronJobError({ message: `${logPrefix} ${String(cause)}`, cause }),
+      }).pipe(Effect.catch((error) => Effect.sync(() => console.error(logPrefix, error)))),
+    ),
+  )
+}
+
 export const handleScheduled = async (event: ScheduledEvent, env: CronEnv, ctx: ExecutionContext): Promise<void> => {
   const cron = event.cron
   console.log(`Cron triggered: ${cron} at ${new Date(event.scheduledTime).toISOString()}`)
 
-  ctx.waitUntil(
-    Effect.runPromise(
-      Effect.gen(function* () {
-        yield* Effect.tryPromise({
-          try: () => refreshTopPools(env),
-          catch: (e) => new Error(`Pool refresh failed: ${String(e)}`),
-        })
-      }),
-    ).catch((err) => console.error("Cron error:", err)),
-  )
-
-  ctx.waitUntil(
-    Effect.runPromise(
-      Effect.gen(function* () {
-        yield* Effect.tryPromise({
-          try: () => enqueuePriceRefresh(env),
-          catch: (e) => new Error(`Price enqueue failed: ${String(e)}`),
-        })
-      }),
-    ).catch((err) => console.error("Cron price enqueue error:", err)),
-  )
-
-  ctx.waitUntil(runV3LiquidityIndexer(env).catch((err) => console.error("Cron v3 indexer error:", err)))
-
-  ctx.waitUntil(runPhase3Indexer(env).catch((err) => console.error("Cron Phase 3 indexer error:", err)))
-
-  ctx.waitUntil(
-    Effect.runPromise(
-      Effect.gen(function* () {
-        yield* Effect.tryPromise({
-          try: () => runKeeperTick(env),
-          catch: (e) => new Error(`Keeper tick failed: ${String(e)}`),
-        })
-      }),
-    ).catch((err) => console.error("Cron keeper tick error:", err)),
-  )
-
-  ctx.waitUntil(runVolumeAlerts(env).catch((err) => console.error("Cron volume alerts error:", err)))
+  scheduleCronJob(ctx, "Cron error:", () => refreshTopPools(env))
+  scheduleCronJob(ctx, "Cron price enqueue error:", () => enqueuePriceRefresh(env))
+  scheduleCronJob(ctx, "Cron v3 indexer error:", () => runV3LiquidityIndexer(env))
+  scheduleCronJob(ctx, "Cron Phase 3 indexer error:", () => runPhase3Indexer(env))
+  scheduleCronJob(ctx, "Cron keeper tick error:", () => runKeeperTick(env))
+  scheduleCronJob(ctx, "Cron volume alerts error:", () => runVolumeAlerts(env))
 }
 
 /**
@@ -173,6 +165,149 @@ export async function runPhase3Indexer(env: CronEnv, clientFactory?: (rpcUrl: st
   )
 }
 
+interface PendingOrderRow {
+  id: number
+  onchain_order_id: string | null
+  pool_id: string
+  order_type: string
+  zero_for_one: number
+  amount_in: string
+  min_amount_out: string
+  trigger_price_x18: string
+  twap_window: number
+  slippage_bps: number
+  deadline: number
+  user_address: string
+}
+
+interface AutoRecenterPolicyRow {
+  id: number
+  position_id: string
+  pool_id: string
+  user_address: string
+  min_drift_bps: number
+  tick_lower: number
+  tick_upper: number
+  liquidity: string
+}
+
+const runKeeperTickEffect = (env: CronEnv, chainId: number) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    const now = Date.now()
+
+    console.log(`[Keeper] Tick started for chain ${chainId}`)
+
+    const pendingOrders = (yield* sql`
+      SELECT id, onchain_order_id, pool_id, order_type, zero_for_one, amount_in, min_amount_out,
+             trigger_price_x18, twap_window, slippage_bps, deadline, user_address
+      FROM tp_sl_orders
+      WHERE chain_id = ${chainId} AND status = 'pending' AND deadline > ${now}
+      ORDER BY created_at ASC
+      LIMIT 50
+    `) as unknown as readonly PendingOrderRow[]
+
+    if (pendingOrders.length === 0) {
+      console.log("[Keeper] No pending orders to evaluate")
+      return
+    }
+
+    console.log(`[Keeper] Evaluating ${pendingOrders.length} pending orders`)
+
+    for (const order of pendingOrders) {
+      if (typeof order.onchain_order_id !== "string" || !/^[0-9]+$/.test(order.onchain_order_id)) {
+        console.warn(`[Keeper] Order ${order.id} has no valid on-chain order ID, skipping enqueue`)
+        continue
+      }
+      yield* Effect.tryPromise({
+        try: async () => {
+          await env.KEEPER_QUEUE.send({
+            type: "tp-sl-evaluate",
+            orderId: order.id,
+            onchainOrderId: order.onchain_order_id,
+            poolId: order.pool_id,
+            orderType: order.order_type,
+            zeroForOne: Boolean(order.zero_for_one),
+            amountIn: order.amount_in,
+            minAmountOut: order.min_amount_out,
+            triggerPriceX18: order.trigger_price_x18,
+            twapWindow: order.twap_window,
+            slippageBps: order.slippage_bps,
+            deadline: order.deadline,
+            userAddress: order.user_address,
+            chainId,
+          })
+        },
+        catch: (cause) =>
+          new CronJobError({ message: `Keeper enqueue failed for order ${order.id}: ${String(cause)}`, cause }),
+      }).pipe(
+        Effect.catch((error) =>
+          Effect.sync(() => console.error(`[Keeper] Failed to enqueue order ${order.id}:`, error)),
+        ),
+      )
+    }
+
+    const expiredRows = (yield* sql`
+      SELECT COUNT(*) AS changes FROM tp_sl_orders
+      WHERE chain_id = ${chainId} AND status = 'pending' AND deadline <= ${now}
+    `) as unknown as readonly { changes: number }[]
+    const expiredCount = expiredRows[0]?.changes ?? 0
+
+    yield* sql`
+      UPDATE tp_sl_orders
+      SET status = 'expired'
+      WHERE chain_id = ${chainId} AND status = 'pending' AND deadline <= ${now}
+    `
+
+    if (expiredCount > 0) {
+      console.log(`[Keeper] Expired ${expiredCount} orders`)
+    }
+
+    const outOfRangePositions = (yield* sql`
+      SELECT pp.id, pp.position_id, pp.pool_id, pp.user_address, pp.min_drift_bps,
+             lp.tick_lower, lp.tick_upper, lp.liquidity
+      FROM position_policies pp
+      JOIN liquidity_positions lp ON pp.position_id = CAST(lp.id AS TEXT) AND lp.chain_id = pp.chain_id
+      WHERE pp.chain_id = ${chainId} AND pp.is_active = 1 AND pp.policy_type = 'auto_recenter'
+        AND lp.is_active = 1
+    `) as unknown as readonly AutoRecenterPolicyRow[]
+
+    if (outOfRangePositions.length > 0) {
+      console.log(`[Keeper] Checking ${outOfRangePositions.length} positions for auto-recenter`)
+
+      for (const pos of outOfRangePositions) {
+        yield* Effect.tryPromise({
+          try: async () => {
+            await env.KEEPER_QUEUE.send({
+              type: "auto-recenter-check",
+              policyId: pos.id,
+              positionId: pos.position_id,
+              poolId: pos.pool_id,
+              userAddress: pos.user_address,
+              tickLower: pos.tick_lower,
+              tickUpper: pos.tick_upper,
+              minDriftBps: pos.min_drift_bps,
+              chainId,
+            })
+          },
+          catch: (cause) =>
+            new CronJobError({
+              message: `Keeper enqueue failed for auto-recenter position ${pos.position_id}: ${String(cause)}`,
+              cause,
+            }),
+        }).pipe(
+          Effect.catch((error) =>
+            Effect.sync(() =>
+              console.error(`[Keeper] Failed to enqueue auto-recenter for position ${pos.position_id}:`, error),
+            ),
+          ),
+        )
+      }
+    }
+
+    console.log("[Keeper] Tick completed")
+  })
+
 export async function runKeeperTick(env: CronEnv): Promise<void> {
   // No silent chain fallback: an invalid CHAIN_ID skips the tick entirely
   // (no queries, no enqueues) instead of acting on a guessed chain.
@@ -181,187 +316,82 @@ export async function runKeeperTick(env: CronEnv): Promise<void> {
     console.warn(`[Keeper] invalid CHAIN_ID '${env.CHAIN_ID}' — skipping keeper tick`)
     return
   }
-  const now = Date.now()
 
-  console.log(`[Keeper] Tick started for chain ${chainId}`)
-
-  const pendingOrders = await env.DB.prepare(`
-    SELECT id, onchain_order_id, pool_id, order_type, zero_for_one, amount_in, min_amount_out,
-           trigger_price_x18, twap_window, slippage_bps, deadline, user_address
-    FROM tp_sl_orders
-    WHERE chain_id = ? AND status = 'pending' AND deadline > ?
-    ORDER BY created_at ASC
-    LIMIT 50
-  `)
-    .bind(chainId, now)
-    .all<{
-      id: number
-      onchain_order_id: string | null
-      pool_id: string
-      order_type: string
-      zero_for_one: number
-      amount_in: string
-      min_amount_out: string
-      trigger_price_x18: string
-      twap_window: number
-      slippage_bps: number
-      deadline: number
-      user_address: string
-    }>()
-
-  if (!pendingOrders.results || pendingOrders.results.length === 0) {
-    console.log("[Keeper] No pending orders to evaluate")
-    return
-  }
-
-  console.log(`[Keeper] Evaluating ${pendingOrders.results.length} pending orders`)
-
-  for (const order of pendingOrders.results) {
-    try {
-      if (typeof order.onchain_order_id !== "string" || !/^[0-9]+$/.test(order.onchain_order_id)) {
-        console.warn(`[Keeper] Order ${order.id} has no valid on-chain order ID, skipping enqueue`)
-        continue
-      }
-      await env.KEEPER_QUEUE.send({
-        type: "tp-sl-evaluate",
-        orderId: order.id,
-        onchainOrderId: order.onchain_order_id,
-        poolId: order.pool_id,
-        orderType: order.order_type,
-        zeroForOne: Boolean(order.zero_for_one),
-        amountIn: order.amount_in,
-        minAmountOut: order.min_amount_out,
-        triggerPriceX18: order.trigger_price_x18,
-        twapWindow: order.twap_window,
-        slippageBps: order.slippage_bps,
-        deadline: order.deadline,
-        userAddress: order.user_address,
-        chainId,
-      })
-    } catch (error) {
-      console.error(`[Keeper] Failed to enqueue order ${order.id}:`, error)
-    }
-  }
-
-  const expiredResult = await env.DB.prepare(`
-    UPDATE tp_sl_orders
-    SET status = 'expired'
-    WHERE chain_id = ? AND status = 'pending' AND deadline <= ?
-  `)
-    .bind(chainId, now)
-    .run()
-
-  if (expiredResult.meta?.changes && expiredResult.meta.changes > 0) {
-    console.log(`[Keeper] Expired ${expiredResult.meta.changes} orders`)
-  }
-
-  const outOfRangePositions = await env.DB.prepare(`
-    SELECT pp.id, pp.position_id, pp.pool_id, pp.user_address, pp.min_drift_bps,
-           lp.tick_lower, lp.tick_upper, lp.liquidity
-    FROM position_policies pp
-    JOIN liquidity_positions lp ON pp.position_id = CAST(lp.id AS TEXT) AND lp.chain_id = pp.chain_id
-    WHERE pp.chain_id = ? AND pp.is_active = 1 AND pp.policy_type = 'auto_recenter'
-      AND lp.is_active = 1
-  `)
-    .bind(chainId)
-    .all<{
-      id: number
-      position_id: string
-      pool_id: string
-      user_address: string
-      min_drift_bps: number
-      tick_lower: number
-      tick_upper: number
-      liquidity: string
-    }>()
-
-  if (outOfRangePositions.results && outOfRangePositions.results.length > 0) {
-    console.log(`[Keeper] Checking ${outOfRangePositions.results.length} positions for auto-recenter`)
-
-    for (const pos of outOfRangePositions.results) {
-      try {
-        await env.KEEPER_QUEUE.send({
-          type: "auto-recenter-check",
-          policyId: pos.id,
-          positionId: pos.position_id,
-          poolId: pos.pool_id,
-          userAddress: pos.user_address,
-          tickLower: pos.tick_lower,
-          tickUpper: pos.tick_upper,
-          minDriftBps: pos.min_drift_bps,
-          chainId,
-        })
-      } catch (error) {
-        console.error(`[Keeper] Failed to enqueue auto-recenter for position ${pos.position_id}:`, error)
-      }
-    }
-  }
-
-  console.log("[Keeper] Tick completed")
+  await runEffect(runKeeperTickEffect(env, chainId).pipe(Effect.provide(makeDbLayer(env.DB))))
 }
 
-export async function refreshTopPools(env: CronEnv): Promise<void> {
-  // No silent chain fallback: an invalid CHAIN_ID skips the refresh entirely,
-  // matching the price-key namespace (price:${chainId}:${address}) below.
-  const chainId = parseChainId(env.CHAIN_ID)
-  if (chainId === null) {
-    console.warn(`[Pools] invalid CHAIN_ID '${env.CHAIN_ID}' — skipping pool refresh`)
-    return
-  }
+interface PoolRefreshRow {
+  pool_id: string
+  token0_address: string
+  token1_address: string
+  current_tick: number
+}
 
-  console.log("Refreshing top pools from on-chain")
+interface CachedPricePayload {
+  priceUsd?: number
+}
 
-  // Top pools by TVL, PLUS every pool that still has a pending TP/SL order or
-  // an active auto-recenter policy: poolSpot is the only spot-price source for
-  // the keeper evaluate handlers, so coverage must not depend on TVL rank.
-  const pools = await env.DB.prepare(
-    `SELECT pool_id, token0_address, token1_address, current_tick FROM pools
-     WHERE is_active = 1 AND chain_id = ? AND (
-       pool_id IN (SELECT pool_id FROM pools WHERE is_active = 1 ORDER BY tvl_usd DESC LIMIT 50)
-       OR pool_id IN (SELECT pool_id FROM tp_sl_orders WHERE chain_id = ? AND status = 'pending')
-       OR pool_id IN (SELECT pool_id FROM position_policies WHERE chain_id = ? AND is_active = 1 AND policy_type = 'auto_recenter')
-     )`,
-  )
-    .bind(chainId, chainId, chainId)
-    .all<{ pool_id: string; token0_address: string; token1_address: string; current_tick: number }>()
+const refreshTopPoolsEffect = (env: CronEnv, chainId: number) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    const kvSvc = yield* KVCacheService
 
-  if (!pools.results) return
+    console.log("Refreshing top pools from on-chain")
 
-  const tokenAddresses = new Set<string>()
-  for (const pool of pools.results) {
-    tokenAddresses.add(pool.token0_address)
-    tokenAddresses.add(pool.token1_address)
-  }
+    // Top pools by TVL, PLUS every pool that still has a pending TP/SL order or
+    // an active auto-recenter policy: poolSpot is the only spot-price source for
+    // the keeper evaluate handlers, so coverage must not depend on TVL rank.
+    const pools = (yield* sql`
+      SELECT pool_id, token0_address, token1_address, current_tick FROM pools
+      WHERE is_active = 1 AND chain_id = ${chainId} AND (
+        pool_id IN (SELECT pool_id FROM pools WHERE is_active = 1 ORDER BY tvl_usd DESC LIMIT 50)
+        OR pool_id IN (SELECT pool_id FROM tp_sl_orders WHERE chain_id = ${chainId} AND status = 'pending')
+        OR pool_id IN (SELECT pool_id FROM position_policies WHERE chain_id = ${chainId} AND is_active = 1 AND policy_type = 'auto_recenter')
+      )
+    `) as unknown as readonly PoolRefreshRow[]
 
-  if (tokenAddresses.size > 0) {
-    await env.PRICE_QUEUE.send({
-      type: "price-refresh",
-      tokens: Array.from(tokenAddresses),
-    })
-  }
+    const tokenAddresses = new Set<string>()
+    for (const pool of pools) {
+      tokenAddresses.add(pool.token0_address)
+      tokenAddresses.add(pool.token1_address)
+    }
 
-  const prices = new Map<string, { priceUsd?: number } | null>()
-  const addresses = Array.from(tokenAddresses)
-  for (let i = 0; i < addresses.length; i += 10) {
-    const batch = addresses.slice(i, i + 10)
-    const values = await Promise.all(
-      batch.map(async (address): Promise<readonly [string, { priceUsd?: number } | null]> => {
-        const payload = await env.CACHE.get(`price:${chainId}:${address}`)
-        if (!payload) return [address, null] as const
-        try {
-          return [address, JSON.parse(payload) as { priceUsd?: number }] as const
-        } catch {
-          // One corrupt KV entry must not abort the whole pool refresh.
-          console.warn(`[Pools] Corrupt price cache payload for ${address}, treating as missing`)
-          return [address, null] as const
-        }
-      }),
-    )
-    for (const [address, price] of values) prices.set(address, price)
-  }
+    if (tokenAddresses.size > 0) {
+      yield* Effect.tryPromise({
+        try: async () => {
+          await env.PRICE_QUEUE.send({
+            type: "price-refresh",
+            tokens: Array.from(tokenAddresses),
+          })
+        },
+        catch: (cause) => new CronJobError({ message: `Price queue send failed: ${String(cause)}`, cause }),
+      })
+    }
 
-  for (const pool of pools.results) {
-    try {
+    const readPricePayload = (
+      address: string,
+    ): Effect.Effect<readonly [string, CachedPricePayload | null], Error, KVCacheService> =>
+      Effect.gen(function* () {
+        const raw = yield* kvSvc.getRaw(env.CACHE, `price:${chainId}:${address}`)
+        if (Option.isNone(raw)) return [address, null] as const
+        // One corrupt KV entry must not abort the whole pool refresh.
+        const parsed = yield* Effect.try({
+          try: () => JSON.parse(raw.value) as CachedPricePayload,
+          catch: (cause) => cause,
+        }).pipe(
+          Effect.catch(() =>
+            Effect.sync(() =>
+              console.warn(`[Pools] Corrupt price cache payload for ${address}, treating as missing`),
+            ).pipe(Effect.as(null as CachedPricePayload | null)),
+          ),
+        )
+        return [address, parsed] as const
+      })
+
+    const priceEntries = yield* Effect.forEach(Array.from(tokenAddresses), readPricePayload, { concurrency: 10 })
+    const prices = new Map<string, CachedPricePayload | null>(priceEntries)
+
+    for (const pool of pools) {
       const t0 = prices.get(pool.token0_address) ?? null
       const t1 = prices.get(pool.token1_address) ?? null
 
@@ -373,19 +403,67 @@ export async function refreshTopPools(env: CronEnv): Promise<void> {
         const spotPriceX18 = String((numerator * 10n ** 18n) / denominator)
         // Include the pool's current on-chain tick: the auto-recenter handler
         // derives its position/range decision from poolSpot.tick.
-        await env.CACHE.put(
-          `poolSpot:${pool.pool_id}`,
-          JSON.stringify({ price: spotPriceX18, tick: pool.current_tick, updatedAt: Date.now() }),
-          { expirationTtl: 120 },
-        )
+        yield* kvSvc
+          .putRaw(
+            env.CACHE,
+            `poolSpot:${pool.pool_id}`,
+            JSON.stringify({ price: spotPriceX18, tick: pool.current_tick, updatedAt: Date.now() }),
+            120,
+          )
+          .pipe(
+            Effect.catch((error) =>
+              Effect.sync(() => console.error(`Failed to write poolSpot for ${pool.pool_id}:`, error)),
+            ),
+          )
       }
-    } catch (error) {
-      console.error(`Failed to write poolSpot for ${pool.pool_id}:`, error)
     }
+
+    console.log(`Refreshed ${pools.length} pools, ${tokenAddresses.size} tokens queued`)
+  })
+
+export async function refreshTopPools(env: CronEnv): Promise<void> {
+  // No silent chain fallback: an invalid CHAIN_ID skips the refresh entirely,
+  // matching the price-key namespace (price:${chainId}:${address}) below.
+  const chainId = parseChainId(env.CHAIN_ID)
+  if (chainId === null) {
+    console.warn(`[Pools] invalid CHAIN_ID '${env.CHAIN_ID}' — skipping pool refresh`)
+    return
   }
 
-  console.log(`Refreshed ${pools.results.length} pools, ${tokenAddresses.size} tokens queued`)
+  await runEffect(
+    refreshTopPoolsEffect(env, chainId).pipe(Effect.provide(makeDbLayer(env.DB)), Effect.provide(KVCacheService.layer)),
+  )
 }
+
+interface VerifiedTokenRow {
+  address: string
+}
+
+const enqueuePriceRefreshEffect = (env: CronEnv, chainId: number) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+
+    const tokens = (yield* sql`
+      SELECT address FROM tokens WHERE is_verified = 1 AND chain_id = ${chainId} LIMIT 200
+    `) as unknown as readonly VerifiedTokenRow[]
+
+    if (tokens.length === 0) return
+
+    for (let i = 0; i < tokens.length; i += 50) {
+      const batch = tokens.slice(i, i + 50).map((t) => t.address)
+      yield* Effect.tryPromise({
+        try: async () => {
+          await env.PRICE_QUEUE.send({
+            type: "price-refresh",
+            tokens: batch,
+          })
+        },
+        catch: (cause) => new CronJobError({ message: `Price queue send failed: ${String(cause)}`, cause }),
+      })
+    }
+
+    console.log(`Enqueued price refresh for ${tokens.length} tokens`)
+  })
 
 export async function enqueuePriceRefresh(env: CronEnv): Promise<void> {
   // No silent chain fallback: an invalid CHAIN_ID skips the enqueue entirely
@@ -395,21 +473,6 @@ export async function enqueuePriceRefresh(env: CronEnv): Promise<void> {
     console.warn(`[Pools] invalid CHAIN_ID '${env.CHAIN_ID}' — skipping price enqueue`)
     return
   }
-  const tokens = await env.DB.prepare("SELECT address FROM tokens WHERE is_verified = 1 AND chain_id = ? LIMIT 200")
-    .bind(chainId)
-    .all<{
-      address: string
-    }>()
 
-  if (!tokens.results || tokens.results.length === 0) return
-
-  for (let i = 0; i < tokens.results.length; i += 50) {
-    const batch = tokens.results.slice(i, i + 50).map((t) => t.address)
-    await env.PRICE_QUEUE.send({
-      type: "price-refresh",
-      tokens: batch,
-    })
-  }
-
-  console.log(`Enqueued price refresh for ${tokens.results.length} tokens`)
+  await runEffect(enqueuePriceRefreshEffect(env, chainId).pipe(Effect.provide(makeDbLayer(env.DB))))
 }

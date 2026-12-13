@@ -4,7 +4,15 @@
  * Uses KV's built-in TTL via expirationTtl
  */
 
-import { Context, Effect, Layer, Option } from "effect"
+import { Context, Data, Effect, Layer, Option } from "effect"
+
+/** Typed KV failure — the only error channel of KVCacheService operations. */
+export class KVError extends Data.TaggedError("KVError")<{
+  readonly message: string
+  readonly cause: unknown
+}> {}
+
+const kvError = (message: string, cause: unknown): KVError => new KVError({ message, cause })
 
 export interface PriceEntry {
   tokenAddress: string
@@ -31,6 +39,9 @@ const KEY_PREFIXES = {
   siweNonce: "siwe-nonce:",
   session: "session:",
 } as const
+
+/** KV key holding a session entry — exported for the auth middleware's cleanup path. */
+export const sessionKey = (token: string): string => `${KEY_PREFIXES.session}${token}`
 
 /**
  * Parse a KV value defensively: a corrupt/truncated/old-schema entry must
@@ -60,7 +71,7 @@ export class KVCacheService extends Context.Service<KVCacheService>()("@aetherde
           kv.put(`${KEY_PREFIXES.price}${entry.tokenAddress}`, JSON.stringify(entry), {
             expirationTtl: ttlSeconds,
           }),
-        catch: (e) => new Error(`KV put price failed: ${String(e)}`),
+        catch: (e) => kvError(`KV put price failed: ${String(e)}`, e),
       }).pipe(Effect.asVoid),
 
     /**
@@ -70,7 +81,7 @@ export class KVCacheService extends Context.Service<KVCacheService>()("@aetherde
       Effect.gen(function* () {
         const raw = yield* Effect.tryPromise({
           try: () => kv.get(`${KEY_PREFIXES.price}${tokenAddress}`),
-          catch: (e) => new Error(`KV get price failed: ${String(e)}`),
+          catch: (e) => kvError(`KV get price failed: ${String(e)}`, e),
         })
         if (!raw) return Option.none<PriceEntry>()
         return parseEntry<PriceEntry>(raw)
@@ -85,7 +96,7 @@ export class KVCacheService extends Context.Service<KVCacheService>()("@aetherde
         for (const addr of tokenAddresses) {
           const raw = yield* Effect.tryPromise({
             try: () => kv.get(`${KEY_PREFIXES.price}${addr}`),
-            catch: (e) => new Error(`KV get price failed: ${String(e)}`),
+            catch: (e) => kvError(`KV get price failed: ${String(e)}`, e),
           })
           if (raw) {
             const parsed = parseEntry<PriceEntry>(raw)
@@ -108,7 +119,7 @@ export class KVCacheService extends Context.Service<KVCacheService>()("@aetherde
           kv.put(`${KEY_PREFIXES.siweNonce}${entry.nonce}`, JSON.stringify(entry), {
             expirationTtl: ttlSeconds,
           }),
-        catch: (e) => new Error(`KV put nonce failed: ${String(e)}`),
+        catch: (e) => kvError(`KV put nonce failed: ${String(e)}`, e),
       }).pipe(Effect.asVoid),
 
     /**
@@ -118,7 +129,7 @@ export class KVCacheService extends Context.Service<KVCacheService>()("@aetherde
       Effect.gen(function* () {
         const raw = yield* Effect.tryPromise({
           try: () => kv.get(`${KEY_PREFIXES.siweNonce}${nonce}`),
-          catch: (e) => new Error(`KV get nonce failed: ${String(e)}`),
+          catch: (e) => kvError(`KV get nonce failed: ${String(e)}`, e),
         })
         if (!raw) return Option.none<SiweNonceEntry>()
         return parseEntry<SiweNonceEntry>(raw)
@@ -130,7 +141,7 @@ export class KVCacheService extends Context.Service<KVCacheService>()("@aetherde
     deleteSiweNonce: (kv: KVNamespace, nonce: string) =>
       Effect.tryPromise({
         try: () => kv.delete(`${KEY_PREFIXES.siweNonce}${nonce}`),
-        catch: (e) => new Error(`KV delete nonce failed: ${String(e)}`),
+        catch: (e) => kvError(`KV delete nonce failed: ${String(e)}`, e),
       }).pipe(Effect.asVoid),
 
     /* ============ SESSIONS ============ */
@@ -144,7 +155,7 @@ export class KVCacheService extends Context.Service<KVCacheService>()("@aetherde
           kv.put(`${KEY_PREFIXES.session}${token}`, JSON.stringify(entry), {
             expirationTtl: ttlSeconds,
           }),
-        catch: (e) => new Error(`KV put session failed: ${String(e)}`),
+        catch: (e) => kvError(`KV put session failed: ${String(e)}`, e),
       }).pipe(Effect.asVoid),
 
     /**
@@ -154,7 +165,7 @@ export class KVCacheService extends Context.Service<KVCacheService>()("@aetherde
       Effect.gen(function* () {
         const raw = yield* Effect.tryPromise({
           try: () => kv.get(`${KEY_PREFIXES.session}${token}`),
-          catch: (e) => new Error(`KV get session failed: ${String(e)}`),
+          catch: (e) => kvError(`KV get session failed: ${String(e)}`, e),
         })
         if (!raw) return Option.none<SessionEntry>()
         return parseEntry<SessionEntry>(raw)
@@ -166,7 +177,33 @@ export class KVCacheService extends Context.Service<KVCacheService>()("@aetherde
     deleteSession: (kv: KVNamespace, token: string) =>
       Effect.tryPromise({
         try: () => kv.delete(`${KEY_PREFIXES.session}${token}`),
-        catch: (e) => new Error(`KV delete session failed: ${String(e)}`),
+        catch: (e) => kvError(`KV delete session failed: ${String(e)}`, e),
+      }).pipe(Effect.asVoid),
+
+    /* ============ RAW STRING KEYS ============ */
+    // Escape hatch for namespaces without a typed entry shape (poolSpot,
+    // twap, keeper nonce, volume-alert cooldown): callers own the payload
+    // format; this service owns the KV access + typed failure channel.
+
+    getRaw: (kv: KVNamespace, key: string) =>
+      Effect.gen(function* () {
+        const raw = yield* Effect.tryPromise({
+          try: () => kv.get(key),
+          catch: (e) => kvError(`KV get failed for key ${key}: ${String(e)}`, e),
+        })
+        return raw === null ? Option.none<string>() : Option.some(raw)
+      }),
+
+    putRaw: (kv: KVNamespace, key: string, value: string, ttlSeconds?: number) =>
+      Effect.tryPromise({
+        try: () => (ttlSeconds === undefined ? kv.put(key, value) : kv.put(key, value, { expirationTtl: ttlSeconds })),
+        catch: (e) => kvError(`KV put failed for key ${key}: ${String(e)}`, e),
+      }).pipe(Effect.asVoid),
+
+    deleteRaw: (kv: KVNamespace, key: string) =>
+      Effect.tryPromise({
+        try: () => kv.delete(key),
+        catch: (e) => kvError(`KV delete failed for key ${key}: ${String(e)}`, e),
       }).pipe(Effect.asVoid),
   }),
 }) {

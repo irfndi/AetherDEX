@@ -3,7 +3,7 @@
  * Multi-source price feed with fallback chain: KV → D1 → CoinGecko → DexScreener
  */
 
-import { Context, Effect, Layer, Option } from "effect"
+import { Context, Data, Effect, Layer, Option } from "effect"
 
 // --- Types ---
 
@@ -17,13 +17,11 @@ export interface PriceData {
 
 // --- Errors ---
 
-export class PriceFetchError {
-  readonly _tag = "PriceFetchError"
-  constructor(
-    readonly tokenAddress: string,
-    readonly cause: string,
-  ) {}
-}
+export class PriceFetchError extends Data.TaggedError("PriceFetchError")<{
+  readonly tokenAddress: string
+  readonly cause: string
+  readonly message: string
+}> {}
 
 // --- Service interface (unchanged) ---
 
@@ -82,8 +80,10 @@ function fetchFromCoinGecko(tokenAddress: string, chainId: number): Effect.Effec
         updatedAt: Date.now(),
       }
     },
-    catch: (e) =>
-      new PriceFetchError(tokenAddress, `CoinGecko fetch failed: ${e instanceof Error ? e.message : String(e)}`),
+    catch: (e) => {
+      const cause = `CoinGecko fetch failed: ${e instanceof Error ? e.message : String(e)}`
+      return new PriceFetchError({ tokenAddress, cause, message: cause })
+    },
   })
 }
 
@@ -118,8 +118,10 @@ function fetchFromDexScreener(tokenAddress: string, chainId: number): Effect.Eff
         updatedAt: Date.now(),
       }
     },
-    catch: (e) =>
-      new PriceFetchError(tokenAddress, `DexScreener fetch failed: ${e instanceof Error ? e.message : String(e)}`),
+    catch: (e) => {
+      const cause = `DexScreener fetch failed: ${e instanceof Error ? e.message : String(e)}`
+      return new PriceFetchError({ tokenAddress, cause, message: cause })
+    },
   })
 }
 
@@ -147,8 +149,8 @@ function readD1Price(
         updatedAt: rowUpdatedAtMs,
       })
     },
-    catch: () => Option.none<PriceData>(),
-  }) as Effect.Effect<Option.Option<PriceData>, never, never>
+    catch: (e) => e,
+  }).pipe(Effect.catch(() => Effect.succeed(Option.none<PriceData>())))
 }
 
 function writeD1Price(db: D1Database, data: PriceData, chainId: number): Effect.Effect<void, never> {
@@ -162,10 +164,8 @@ function writeD1Price(db: D1Database, data: PriceData, chainId: number): Effect.
         .bind(data.tokenAddress, chainId, data.priceUsd, ts)
         .run()
     },
-    catch: () => undefined, // best-effort — don't fail the caller
-  })
-    .pipe(Effect.asVoid)
-    .pipe(Effect.catch(() => Effect.succeed(undefined)))
+    catch: (e) => e,
+  }).pipe(Effect.ignore) // best-effort — don't fail the caller
 }
 
 // --- KV cache read/write ---
@@ -183,8 +183,8 @@ function readKvPrice(kv: KVNamespace, tokenAddress: string): Effect.Effect<Optio
         updatedAt: entry.updatedAt,
       })
     },
-    catch: () => Option.none<PriceData>(),
-  }).pipe(Effect.catch(() => Effect.succeed(Option.none<PriceData>() as Option.Option<PriceData>)))
+    catch: (e) => e,
+  }).pipe(Effect.catch(() => Effect.succeed(Option.none<PriceData>())))
 }
 
 function writeKvPrice(kv: KVNamespace, data: PriceData, cacheKey = data.tokenAddress): Effect.Effect<void, never> {
@@ -194,8 +194,8 @@ function writeKvPrice(kv: KVNamespace, data: PriceData, cacheKey = data.tokenAdd
         expirationTtl: KV_TTL_SECONDS,
       })
     },
-    catch: () => undefined, // best-effort
-  }).pipe(Effect.catch(() => Effect.succeed(undefined))) as Effect.Effect<void, never>
+    catch: (e) => e,
+  }).pipe(Effect.ignore) // best-effort
 }
 
 // --- Core: fetch from external sources and persist ---
