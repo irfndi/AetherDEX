@@ -8,6 +8,17 @@
   current docs via Context7 (Vitest 5 migration guide, Happy DOM v21, Biome schema migration, Tailwind v4
   upgrade guide) and, for Happy DOM, the PR #325 release notes. Peer ranges are quoted from registry metadata.
 
+> **Integration addendum (2026-12-14, post-#338):** PR #338 (`bun update --latest -r`) applied most of §4.
+> Verified against current manifests — **applied:** vitest 5.1.2 + coverage lockstep (2, 3), Playwright
+> ^1.66.0 (5), happy-dom ^21.0.4 (6, #325 closed as superseded), Testing Library patches + jest-dom 8.0.0
+> (7, 8), `@types/node` ^26.6.12 unified (10), Tailwind ^4.3.5 pair + postcss ^8.5.35 (12, 13), vite ^8.4.2
+> (15), `@types/bun` 1.4.5 (16), wrangler ^4.173.1 unified (17), biome `$schema` migrated to 2.6.11.
+> **Still pending:** exact biome pins (1 — currently `^2.6.11` everywhere), declare `vitest` in
+> `packages/shared` (2, partial), remove `@vitest/ui` (4) and `autoprefixer` (14), declare
+> `@testing-library/dom` ^10.4.2 (9), and the `doctor` script fix `"doctor": "react-doctor"` (11, script
+> still `npx react-doctor@latest` though the dep itself was bumped to ^0.9.23). §2/§4 below are the
+> original 2026-12-13 audit record, kept for provenance.
+
 ## 1. Usage inventory (what actually loads each tool)
 
 | Dep | Loaded by | Evidence |
