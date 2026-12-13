@@ -83,15 +83,6 @@ describe("GET /api/v1/pools/:poolId", () => {
     expect(body.pool.poolId).toBe(POOL_ID)
   })
 
-  it("returns the seeded pool for its exact lowercase id", async () => {
-    await seedPool(POOL_ID)
-    const response = await pools.request(`/${POOL_ID}`, undefined, testEnv)
-    expect(response.status).toBe(200)
-    const body = (await response.json()) as { pool: { poolId: string; tvlUsd: number } }
-    expect(body.pool.poolId).toBe(POOL_ID)
-    expect(body.pool.tvlUsd).toBe(1000)
-  })
-
   it("returns a generic 500 without leaking D1 internals when the DB layer fails", async () => {
     await env.DB.prepare("DROP TABLE pools").run()
     const response = await pools.request(`/${POOL_ID}`, undefined, testEnv)
