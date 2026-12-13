@@ -271,6 +271,51 @@ describe("useWebSocket message parsing", () => {
   })
 })
 
+describe("useWebSocket message filtering", () => {
+  afterEach(() => {
+    MockWebSocket.instances = []
+    vi.unstubAllGlobals()
+  })
+
+  it("drops frames rejected by the accept predicate without touching state or onMessage", async () => {
+    vi.stubGlobal("WebSocket", MockWebSocket)
+    const onMessage = vi.fn()
+    let renders = 0
+    const { result } = renderHook(() => {
+      renders += 1
+      return useWebSocket<{ tokenAddress: string; price: number }>({
+        url: "ws://localhost:8080/ws/test",
+        accept: (frame) => (frame as { tokenAddress: string }).tokenAddress === "0xmine",
+        onMessage,
+      })
+    })
+    await waitFor(() => {
+      expect(MockWebSocket.instances.length).toBe(1)
+    })
+
+    // A frame for another token (the hub broadcasts every token's price):
+    // must not set data, fire onMessage, or even re-render the hook.
+    const rendersBefore = renders
+    act(() => {
+      MockWebSocket.instances[0]?.onmessage?.(
+        new MessageEvent("message", { data: '{"tokenAddress":"0xother","price":5}' }),
+      )
+    })
+    expect(result.current.data).toBeNull()
+    expect(onMessage).not.toHaveBeenCalled()
+    expect(renders).toBe(rendersBefore)
+
+    // A frame for our token still lands.
+    act(() => {
+      MockWebSocket.instances[0]?.onmessage?.(
+        new MessageEvent("message", { data: '{"tokenAddress":"0xmine","price":7}' }),
+      )
+    })
+    expect(result.current.data).toEqual({ tokenAddress: "0xmine", price: 7 })
+    expect(onMessage).toHaveBeenCalledWith({ tokenAddress: "0xmine", price: 7 })
+  })
+})
+
 describe("useWebSocket error handling", () => {
   afterEach(() => {
     MockWebSocket.instances = []

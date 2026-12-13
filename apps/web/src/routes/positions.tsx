@@ -86,7 +86,12 @@ function PositionsPage() {
   const [values, setValues] = useState<RebalanceFormValues>(initialValues)
   const [submitted, setSubmitted] = useState(false)
   const indexedSelectedPosition = selectIndexedPosition(positions, selectedPositionId)
-  const selectedPosition = indexedSelectedPosition ? toRebalancePosition(indexedSelectedPosition) : null
+  // Memoized: a fresh object per render would bust the validation/intent
+  // memos below on every unrelated re-render (e.g. each form keystroke).
+  const selectedPosition = useMemo(
+    () => (indexedSelectedPosition ? toRebalancePosition(indexedSelectedPosition) : null),
+    [indexedSelectedPosition],
+  )
   const validation = useMemo(
     () => validateRebalanceForm(values, selectedPosition?.tickSpacing ?? 60),
     [values, selectedPosition],
