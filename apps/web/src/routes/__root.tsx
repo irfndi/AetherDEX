@@ -1,7 +1,14 @@
 import { createRootRoute, Link, Outlet } from "@tanstack/react-router"
-import { TanStackRouterDevtools } from "@tanstack/react-router-devtools"
+import { lazy, Suspense } from "react"
 import { ThemeToggle } from "../components/ThemeToggle"
 import { WalletConnect } from "../components/WalletConnect"
+
+// BR: dev-only devtools are dynamically imported so the package never enters
+// the production bundle graph (the previous static import was gated only at
+// render time).
+const TanStackRouterDevtools = import.meta.env.DEV
+  ? lazy(() => import("@tanstack/react-router-devtools").then((m) => ({ default: m.TanStackRouterDevtools })))
+  : null
 
 function Logo() {
   return (
@@ -66,8 +73,10 @@ function RootComponent() {
           <p className="font-mono">Non-custodial · bps on-chain · no token</p>
         </div>
       </footer>
-      {import.meta.env.DEV && import.meta.env.VITE_SHOW_ROUTER_DEVTOOLS === "true" ? (
-        <TanStackRouterDevtools position="bottom-right" />
+      {import.meta.env.DEV && import.meta.env.VITE_SHOW_ROUTER_DEVTOOLS === "true" && TanStackRouterDevtools ? (
+        <Suspense fallback={null}>
+          <TanStackRouterDevtools position="bottom-right" />
+        </Suspense>
       ) : null}
     </div>
   )

@@ -1,27 +1,32 @@
-import { useAppKit } from "@reown/appkit/react"
-import { render, screen } from "@testing-library/react"
+import { act, render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import { useAccount, useChainId, useChains, useDisconnect, useEnsName, useSwitchChain } from "wagmi"
-import { WalletConnect } from "../../src/components/WalletConnect"
+import { useAccount, useChainId, useChains, useConnect, useDisconnect, useEnsName, useSwitchChain } from "wagmi"
+import { CONNECT_WALLET_EVENT, WalletConnect } from "../../src/components/WalletConnect"
 
-vi.mock("@reown/appkit/react", () => ({ useAppKit: vi.fn() }))
 vi.mock("wagmi", () => ({
   useAccount: vi.fn(),
   useChainId: vi.fn(),
   useChains: vi.fn(),
+  useConnect: vi.fn(),
   useDisconnect: vi.fn(),
   useEnsName: vi.fn(),
   useSwitchChain: vi.fn(),
 }))
 
-const open = vi.fn()
+const connect = vi.fn()
 const switchChain = vi.fn()
 const disconnect = vi.fn()
+const injectedConnector = { uid: "injected-1", name: "Injected" }
 
 beforeEach(() => {
   vi.clearAllMocks()
-  vi.mocked(useAppKit).mockReturnValue({ open } as never)
+  vi.mocked(useConnect).mockReturnValue({
+    connect,
+    connectors: [injectedConnector],
+    isPending: false,
+    error: null,
+  } as never)
   vi.mocked(useAccount).mockReturnValue({ address: undefined, isConnected: false } as never)
   vi.mocked(useChainId).mockReturnValue(1)
   vi.mocked(useChains).mockReturnValue([
@@ -39,13 +44,26 @@ function renderConnected() {
 }
 
 describe("WalletConnect", () => {
-  it("shows Connect Wallet and opens the app kit modal when disconnected", async () => {
+  it("lists connectors when disconnected and connects the picked wallet", async () => {
     const user = userEvent.setup()
     render(<WalletConnect />)
 
-    await user.click(screen.getByText("Connect Wallet"))
+    await user.click(screen.getByText("Injected"))
 
-    expect(open).toHaveBeenCalledTimes(1)
+    expect(connect).toHaveBeenCalledTimes(1)
+    expect(connect).toHaveBeenCalledWith({ connector: injectedConnector })
+  })
+
+  it("opens the menu when another part of the app requests wallet connection", () => {
+    render(<WalletConnect />)
+
+    // The menu is always in the DOM (CSS hides it); the request event adds the
+    // open class that forces it visible even without focus in the dropdown.
+    act(() => {
+      window.dispatchEvent(new Event(CONNECT_WALLET_EVENT))
+    })
+
+    expect(screen.getByText("Injected").closest("ul")?.parentElement?.className).toContain("dropdown-open")
   })
 
   it("renders the address and network list when connected", () => {

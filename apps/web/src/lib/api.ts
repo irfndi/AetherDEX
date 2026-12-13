@@ -1,17 +1,94 @@
-import {
-  type PoolListResponse,
-  PoolListResponseSchema,
-  type TokenListResponse,
-  TokenListResponseSchema,
-  type TokenResponse,
-  TokenResponseSchema,
-} from "@aetherdex/shared"
-import { Effect, Schema } from "effect"
+import type { Pool, PoolListResponse, Token, TokenListResponse, TokenResponse } from "@aetherdex/shared"
 
+// BR: web client no longer imports the Effect runtime (or the shared Effect
+// schemas) just to decode three JSON responses — that added a ~74 kB chunk
+// (58 Effect sources) to the browser bundle. Types still come from
+// `@aetherdex/shared` (type-only, erased at build); the runtime checks below
+// mirror packages/shared/src/schema.ts field-for-field. See docs/br-web.md.
 export const API_URL = import.meta.env.VITE_API_URL ?? "http://localhost:8080/api/v1"
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null
+}
+
+function isInt(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value)
+}
+
+function isPool(value: unknown): value is Pool {
+  return (
+    isRecord(value) &&
+    typeof value.poolId === "string" &&
+    typeof value.token0Address === "string" &&
+    typeof value.token1Address === "string" &&
+    isInt(value.fee) &&
+    isInt(value.tickSpacing) &&
+    (typeof value.hookAddress === "string" || value.hookAddress === null) &&
+    typeof value.sqrtPriceX96 === "string" &&
+    isInt(value.currentTick) &&
+    typeof value.liquidity === "string" &&
+    typeof value.tvlUsd === "number" &&
+    typeof value.volume24hUsd === "number" &&
+    typeof value.fees24hUsd === "number" &&
+    typeof value.isActive === "boolean" &&
+    typeof value.createdAt === "number" &&
+    typeof value.updatedAt === "number"
+  )
+}
+
+function isToken(value: unknown): value is Token {
+  return (
+    isRecord(value) &&
+    isInt(value.chainId) &&
+    typeof value.address === "string" &&
+    typeof value.symbol === "string" &&
+    typeof value.name === "string" &&
+    isInt(value.decimals) &&
+    (typeof value.logoUrl === "string" || value.logoUrl === null) &&
+    typeof value.isVerified === "boolean" &&
+    typeof value.isNative === "boolean" &&
+    (typeof value.totalSupply === "string" || value.totalSupply === null) &&
+    typeof value.createdAt === "number" &&
+    typeof value.updatedAt === "number"
+  )
+}
+
+function decodePoolListResponse(json: unknown): PoolListResponse {
+  if (!isRecord(json) || !Array.isArray(json.pools) || !json.pools.every(isPool) || !isInt(json.count)) {
+    throw new Error("Pools parse failed: invalid payload")
+  }
+  return json as unknown as PoolListResponse
+}
+
+function decodeTokenListResponse(json: unknown): TokenListResponse {
+  if (!isRecord(json) || !Array.isArray(json.tokens) || !json.tokens.every(isToken) || !isInt(json.count)) {
+    throw new Error("Tokens parse failed: invalid payload")
+  }
+  return json as unknown as TokenListResponse
+}
+
+function decodeTokenResponse(json: unknown): TokenResponse {
+  if (!isRecord(json) || !isToken(json.token)) {
+    throw new Error("Token parse failed: invalid payload")
+  }
+  return json as unknown as TokenResponse
+}
+
+async function fetchJson(url: string, signal: AbortSignal | undefined, label: string): Promise<unknown> {
+  let res: Response
+  try {
+    res = await fetch(url, { signal: signal ?? null })
+  } catch (e) {
+    throw new Error(`${label} fetch failed: ${String(e)}`)
+  }
+  if (!res.ok) {
+    throw new Error(`${label} fetch failed: HTTP ${res.status}`)
+  }
+  try {
+    return await res.json()
+  } catch (e) {
+    throw new Error(`${label} parse failed: ${String(e)}`)
+  }
 }
 
 export interface ListPoolsOptions {
@@ -21,30 +98,18 @@ export interface ListPoolsOptions {
   signal?: AbortSignal | undefined
 }
 
-export function listPools(limit = 50, offset = 0, options: ListPoolsOptions = {}) {
-  return Effect.gen(function* () {
-    const params = new URLSearchParams({
-      limit: String(limit),
-      offset: String(offset),
-      sortBy: options.sortBy ?? "tvl",
-      sortDirection: options.sortDirection ?? "desc",
-    })
-    if (options.filterToken) {
-      params.set("filterToken", options.filterToken)
-    }
-    const res = yield* Effect.tryPromise({
-      try: () => fetch(`${API_URL}/pools?${params.toString()}`, { signal: options.signal ?? null }),
-      catch: (e) => new Error(`Pools fetch failed: ${String(e)}`),
-    })
-    if (!res.ok) {
-      return yield* Effect.fail(new Error(`Pools fetch failed: HTTP ${res.status}`))
-    }
-    const json: unknown = yield* Effect.tryPromise({
-      try: () => res.json(),
-      catch: (e) => new Error(`Pools parse failed: ${String(e)}`),
-    })
-    return yield* Schema.decodeUnknownEffect(PoolListResponseSchema)(json)
+export async function listPools(limit = 50, offset = 0, options: ListPoolsOptions = {}): Promise<PoolListResponse> {
+  const params = new URLSearchParams({
+    limit: String(limit),
+    offset: String(offset),
+    sortBy: options.sortBy ?? "tvl",
+    sortDirection: options.sortDirection ?? "desc",
   })
+  if (options.filterToken) {
+    params.set("filterToken", options.filterToken)
+  }
+  const json = await fetchJson(`${API_URL}/pools?${params.toString()}`, options.signal, "Pools")
+  return decodePoolListResponse(json)
 }
 
 export type { PoolListResponse }
@@ -59,46 +124,35 @@ export interface FetchTokensOptions {
  * Tokens from the canonical Uniswap default token list (server-validated:
  * schema + EIP-55 checksums + chainId filter). No custom lists.
  */
-export function fetchTokens(options: FetchTokensOptions = {}) {
-  return Effect.gen(function* () {
-    const params = new URLSearchParams({ limit: String(options.limit ?? 100) })
-    if (options.query) {
-      params.set("search", options.query)
-    }
-    const res = yield* Effect.tryPromise({
-      try: () => fetch(`${API_URL}/tokens?${params.toString()}`, { signal: options.signal ?? null }),
-      catch: (e) => new Error(`Tokens fetch failed: ${String(e)}`),
-    })
-    if (!res.ok) {
-      return yield* Effect.fail(new Error(`Tokens fetch failed: HTTP ${res.status}`))
-    }
-    const json: unknown = yield* Effect.tryPromise({
-      try: () => res.json(),
-      catch: (e) => new Error(`Tokens parse failed: ${String(e)}`),
-    })
-    return yield* Schema.decodeUnknownEffect(TokenListResponseSchema)(json)
-  })
+export async function fetchTokens(options: FetchTokensOptions = {}): Promise<TokenListResponse> {
+  const params = new URLSearchParams({ limit: String(options.limit ?? 100) })
+  if (options.query) {
+    params.set("search", options.query)
+  }
+  const json = await fetchJson(`${API_URL}/tokens?${params.toString()}`, options.signal, "Tokens")
+  return decodeTokenListResponse(json)
 }
 
-export function fetchTokenByAddress(address: string, signal?: AbortSignal) {
-  return Effect.gen(function* () {
-    const res = yield* Effect.tryPromise({
-      try: () => fetch(`${API_URL}/tokens/${address}`, { signal: signal ?? null }),
-      catch: (e) => new Error(`Token fetch failed: ${String(e)}`),
-    })
-    if (res.status === 404) {
-      return null
-    }
-    if (!res.ok) {
-      return yield* Effect.fail(new Error(`Token fetch failed: HTTP ${res.status}`))
-    }
-    const json: unknown = yield* Effect.tryPromise({
-      try: () => res.json(),
-      catch: (e) => new Error(`Token parse failed: ${String(e)}`),
-    })
-    const decoded = yield* Schema.decodeUnknownEffect(TokenResponseSchema)(json)
-    return decoded.token
-  })
+export async function fetchTokenByAddress(address: string, signal?: AbortSignal): Promise<Token | null> {
+  let res: Response
+  try {
+    res = await fetch(`${API_URL}/tokens/${address}`, { signal: signal ?? null })
+  } catch (e) {
+    throw new Error(`Token fetch failed: ${String(e)}`)
+  }
+  if (res.status === 404) {
+    return null
+  }
+  if (!res.ok) {
+    throw new Error(`Token fetch failed: HTTP ${res.status}`)
+  }
+  let json: unknown
+  try {
+    json = await res.json()
+  } catch (e) {
+    throw new Error(`Token parse failed: ${String(e)}`)
+  }
+  return decodeTokenResponse(json).token
 }
 
 export type { TokenListResponse, TokenResponse }

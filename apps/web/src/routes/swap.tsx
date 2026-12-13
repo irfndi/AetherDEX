@@ -1,5 +1,4 @@
 import { createFileRoute } from "@tanstack/react-router"
-import { AnimatePresence, motion } from "framer-motion"
 import { AlertCircle, ArrowDown, CheckCircle2, Settings2 } from "lucide-react"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { useAccount, usePublicClient, useWaitForTransactionReceipt, useWalletClient } from "wagmi"
@@ -301,22 +300,20 @@ function SwapPage() {
             />
 
             <div className="-my-2 flex justify-center">
-              <motion.button
+              <button
                 type="button"
                 onClick={handleSwitchTokens}
                 disabled={!tokenIn || !tokenOut}
-                className="btn btn-circle btn-sm btn-ghost"
+                className="btn btn-circle btn-sm btn-ghost transition-transform active:scale-90"
                 aria-label="Switch tokens"
-                whileTap={{ scale: 0.9 }}
               >
-                <motion.span
-                  animate={tokenIn && tokenOut ? { rotate: 180 } : { rotate: 0 }}
-                  transition={{ duration: 0.3 }}
-                  className="flex"
+                <span
+                  className="flex transition-transform duration-300"
+                  style={{ transform: tokenIn && tokenOut ? "rotate(180deg)" : "rotate(0deg)" }}
                 >
                   <ArrowDown className="size-4" />
-                </motion.span>
-              </motion.button>
+                </span>
+              </button>
             </div>
 
             <SwapAmountField
@@ -331,19 +328,11 @@ function SwapPage() {
               readOnly
             />
 
-            <AnimatePresence initial={false}>
-              {isQuoteValid && quote && tokenIn && tokenOut ? (
-                <motion.div
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  exit={{ opacity: 0 }}
-                  transition={{ duration: 0.15 }}
-                  className="overflow-hidden rounded-xl border hairline bg-base-200/70 p-3 text-sm"
-                >
-                  <QuoteDetails quote={quote} tokenIn={tokenIn} tokenOut={tokenOut} />
-                </motion.div>
-              ) : null}
-            </AnimatePresence>
+            {isQuoteValid && quote && tokenIn && tokenOut ? (
+              <div className="animate-fade-in overflow-hidden rounded-xl border hairline bg-base-200/70 p-3 text-sm">
+                <QuoteDetails quote={quote} tokenIn={tokenIn} tokenOut={tokenOut} />
+              </div>
+            ) : null}
 
             {quoteError ? (
               <div className="alert alert-error text-sm">
