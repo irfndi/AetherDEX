@@ -1,5 +1,13 @@
 # Composite action: single source of truth for "make this repo runnable" in CI.
-# Steps: Node 24 -> Bun canary -> restore bun cache -> bun install (frozen).
+# Steps: Node 24 -> Bun canary (pin-recorded) -> restore bun cache -> bun install (frozen).
+#
+# Bun pin record: the canary dist-tag floats by design (packageManager:
+# bun@canary), so hermeticity comes from RECORDING + GATING the resolved
+# build, not from pretending the tag is a pin. The "Record Bun version" step
+# below writes the exact resolved version to the job summary, includes it in
+# the bun cache key, and FAILS if the resolved build leaves the recorded
+# minor line (1.4.x — see tooling/scripts/VERSIONS.md). Bumping the line is
+# an intentional, reviewed change to both files in the same PR.
 #
 # Platform constraint: a local composite action cannot load before the repo is on disk,
 # so checking out here would break every job (actions/checkout cannot bootstrap the
@@ -9,7 +17,13 @@
 # records the floating tag the SHA was resolved from; Renovate (renovate.json) updates
 # the SHAs automatically while we stay supply-chain safe.
 name: "Setup workspace"
-description: "Install Node 24 + Bun canary, restore the bun cache, and install dependencies with a frozen lockfile. Requires actions/checkout to have run first."
+description: "Install Node 24 + Bun canary (pin-recorded), restore the bun cache, and install dependencies with a frozen lockfile. Requires actions/checkout to have run first."
+
+inputs:
+  bun-version:
+    description: "Bun dist-tag or exact version to install. Default stays on the canary dist-tag; the resolved build is recorded and gated to the 1.4.x line below."
+    required: false
+    default: "canary"
 
 runs:
   using: "composite"
@@ -22,7 +36,33 @@ runs:
     - name: Set up Bun (canary)
       uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
       with:
-        bun-version: canary
+        bun-version: ${{ inputs.bun-version }}
+
+    - name: Record Bun version (pin record)
+      id: bun
+      shell: bash
+      run: |
+        set -euo pipefail
+        version="$(bun --version)"
+        echo "version=${version}" >> "${GITHUB_OUTPUT}"
+        {
+          echo "### Bun (resolved pin record)"
+          echo ""
+          echo '```'
+          echo "bun ${version} (setup input: ${{ inputs.bun-version }})"
+          echo '```'
+        } >> "${GITHUB_STEP_SUMMARY}"
+        # Recorded minor line: 1.4.x (tooling/scripts/VERSIONS.md). The
+        # canary dist-tag floats, so a new minor must fail here and be
+        # bumped deliberately (setup action + VERSIONS.md in one PR)
+        # instead of silently changing every CI toolchain.
+        case "${version}" in
+          1.4.*) echo "Bun ${version} is on the recorded 1.4.x pin line." ;;
+          *)
+            echo "::error::Resolved Bun ${version} left the recorded 1.4.x pin line. Update .github/actions/setup/action.yml and tooling/scripts/VERSIONS.md in the same PR to bump the pin deliberately."
+            exit 1
+            ;;
+        esac
 
     # Warm the Bun package cache. The monorepo has a single root `bun.lock`, so a
     # single cache key is correct and shared across all jobs.
@@ -31,8 +71,11 @@ runs:
       with:
         path: ~/.bun/install/cache
         # GitHub Actions expressions require single-quoted string literals inside
-        # hashFiles(); double quotes break the workflow.
-        key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
+        # hashFiles(); double quotes break the workflow. The resolved Bun
+        # version is part of the key so a toolchain change never silently
+        # reuses another build's install cache; restore-keys still allows a
+        # warm fallback (bun's cache is content-addressed).
+        key: ${{ runner.os }}-bun-${{ steps.bun.outputs.version }}-${{ hashFiles('bun.lock') }}
         restore-keys: |
           ${{ runner.os }}-bun-
 
