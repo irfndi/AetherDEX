@@ -67,8 +67,9 @@ export function PriceTicker({
 
   const { data: envelope, isConnected, error } = useWebSocket<PriceEnvelope>({ url })
 
-  // The hub broadcasts ALL token prices (it is a single shared instance); keep the
-  // latest payload for THIS ticker's token, unwrapped out of the frame envelope.
+  // The hub seeds this connection's watch list from the URL token, so frames
+  // are scoped to this ticker server-side; keep the latest payload for THIS
+  // token, unwrapped out of the frame envelope, as a defensive filter.
   // The parent remounts this component with a `key` whenever the token changes, so
   // no state-reset effect is needed.
   const [data, setData] = useState<PricePayload | null>(null)
