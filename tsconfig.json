@@ -14,6 +14,8 @@
     "noFallthroughCasesInSwitch": true,
     "exactOptionalPropertyTypes": true,
     "noUncheckedSideEffectImports": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
     "stableTypeOrdering": true,
     "esModuleInterop": true,
     "skipLibCheck": true,

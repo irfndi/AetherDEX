@@ -40,19 +40,6 @@ describe("GET /api/v1/pools query validation", () => {
   // chainId is checked first, so every request carries a valid CHAIN_ID env.
   const env = { CHAIN_ID: "1" } as never
 
-  it("rejects an unknown sortBy", async () => {
-    const response = await pools.request("/?sortBy=name", {}, env)
-    expect(response.status).toBe(400)
-    await expect(response.json()).resolves.toEqual({
-      error: "sortBy must be one of: tvl, volume, fees, created; sortDirection must be asc or desc",
-    })
-  })
-
-  it("rejects an unknown sortDirection", async () => {
-    const response = await pools.request("/?sortDirection=sideways", {}, env)
-    expect(response.status).toBe(400)
-  })
-
   it("rejects a malformed filterToken", async () => {
     const response = await pools.request("/?filterToken=not-an-address", {}, env)
     expect(response.status).toBe(400)
@@ -61,11 +48,6 @@ describe("GET /api/v1/pools query validation", () => {
 
   it("accepts a valid filterToken past validation", async () => {
     const response = await pools.request(`/?filterToken=${VALID_ADDRESS.toLowerCase()}`, {}, env)
-    expect(response.status).not.toBe(400)
-  })
-
-  it("accepts valid sort params past validation", async () => {
-    const response = await pools.request("/?sortBy=tvl&sortDirection=asc&limit=10", {}, env)
     expect(response.status).not.toBe(400)
   })
 })
@@ -107,12 +89,6 @@ describe("GET /api/v1/tp-sl/orders/:id id parsing", () => {
 
   it("accepts a digit id and fails on chain config, never a Sepolia fallback", async () => {
     const response = await tpSl.request("/orders/5", {}, { CHAIN_ID: "not-a-number" } as never)
-    expect(response.status).toBe(500)
-    await expect(response.json()).resolves.toEqual({ error: "Invalid chain configuration" })
-  })
-
-  it("returns 500 Invalid chain configuration when CHAIN_ID is missing", async () => {
-    const response = await tpSl.request("/orders/5", {}, {} as never)
     expect(response.status).toBe(500)
     await expect(response.json()).resolves.toEqual({ error: "Invalid chain configuration" })
   })

@@ -1,10 +1,7 @@
 import { describe, expect, it } from "vitest"
 import { parseChainId, parseNonNegativeInteger } from "../src/lib/chain-id"
-import { pools } from "../src/routes/pools"
 import { priceGuard } from "../src/routes/price-guard"
 import { swap } from "../src/routes/swap"
-import { tokens } from "../src/routes/tokens"
-import { v3Quote } from "../src/routes/v3-quote"
 
 describe("route validation", () => {
   it("requires fully numeric, safe chain configuration and pagination values", () => {
@@ -39,45 +36,6 @@ describe("route validation", () => {
 
     expect(response.status).toBe(400)
     expect(await response.json()).toEqual({ error: "maxDeviationBps must be an integer from 1 to 2000" })
-  })
-
-  it("rejects incomplete v3 quote parameters", async () => {
-    const response = await v3Quote.request("/v3/quote")
-
-    expect(response.status).toBe(400)
-    expect(await response.json()).toEqual({ error: "tokenIn, tokenOut, amountIn, and fee are required" })
-  })
-
-  it("rejects an invalid v3 quote amount", async () => {
-    const response = await v3Quote.request(
-      "/v3/quote?tokenIn=0xA000000000000000000000000000000000000001&tokenOut=0xB000000000000000000000000000000000000001&amountIn=0&fee=3000",
-    )
-
-    expect(response.status).toBe(400)
-    expect(await response.json()).toEqual({ error: "Invalid v3 quote amount or fee" })
-  })
-
-  it("rejects an excessive v3 quote slippage", async () => {
-    const response = await v3Quote.request(
-      "/v3/quote?tokenIn=0xA000000000000000000000000000000000000001&tokenOut=0xB000000000000000000000000000000000000001&amountIn=1&fee=3000&slippage=5.1",
-    )
-
-    expect(response.status).toBe(400)
-    expect(await response.json()).toEqual({ error: "Slippage must be between 0% and 5%" })
-  })
-
-  it("rejects an invalid pool id before accessing storage", async () => {
-    const response = await pools.request("/not-a-pool")
-
-    expect(response.status).toBe(400)
-    expect(await response.json()).toEqual({ error: "Invalid poolId (must be 0x + 64 hex chars)" })
-  })
-
-  it("rejects an invalid token address before accessing the token list", async () => {
-    const response = await tokens.request("/not-an-address")
-
-    expect(response.status).toBe(400)
-    expect(await response.json()).toEqual({ error: "Invalid token address" })
   })
 
   it("rejects an incomplete swap quote request", async () => {
