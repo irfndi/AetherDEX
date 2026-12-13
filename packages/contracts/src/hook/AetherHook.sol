@@ -63,10 +63,30 @@ contract AetherHook is IHooks {
 
     /// @dev internal poolId => ring buffer of observations (size 1024)
     mapping(bytes32 => Observation[1024]) internal _observations;
-    /// @dev internal poolId => index of the most recently written observation
-    mapping(bytes32 => uint16) public observationIndex;
-    /// @dev internal poolId => number of initialized observations (capped at 1024)
-    mapping(bytes32 => uint16) public observationCount;
+    /// @dev Packed per-pool ring metadata in ONE slot: bits [0,16) = index of the most
+    ///      recently written observation, bits [16,32) = number of initialized observations
+    ///      (capped at 1024). One SLOAD/SSTORE per recorded swap instead of one per field.
+    mapping(bytes32 => uint32) internal _observationMeta;
+
+    /// @dev Ring index mask (1024 is a power of two: `& MASK` replaces `% SIZE`)
+    uint16 internal constant OBSERVATION_BUFFER_MASK = OBSERVATION_BUFFER_SIZE - 1;
+
+    /// @notice Index of the most recently written observation for a pool
+    function observationIndex(bytes32 poolId) external view returns (uint16) {
+        return uint16(_observationMeta[poolId]);
+    }
+
+    /// @notice Number of initialized observations for a pool (capped at 1024)
+    function observationCount(bytes32 poolId) external view returns (uint16) {
+        return uint16(_observationMeta[poolId] >> 16);
+    }
+
+    /// @dev Single-SLOAD read of the packed (count, index) metadata
+    function _meta(bytes32 poolId) internal view returns (uint16 count, uint16 index) {
+        uint32 meta = _observationMeta[poolId];
+        count = uint16(meta >> 16);
+        index = uint16(meta);
+    }
 
     // ---- Events ----
     event ObservationRecorded(bytes32 indexed poolId, uint32 timestamp, int56 tickCumulative, int24 tick);
@@ -174,26 +194,19 @@ contract AetherHook is IHooks {
         // Determine swap direction from delta — used ONLY to gate oracle sampling on
         // non-degenerate swaps. The hook is oracle-only (Phase 4): it accrues no fees
         // and never alters the swap output.
+        // zeroForOne: user pays token0 (+delta0), receives token1 (-delta1), so the swap is
+        // non-degenerate iff amount0 > 0 && amount1 < 0 (mirrored for the reverse direction).
+        // Sign checks only — no amount materialization needed.
         int128 amount0 = delta.amount0();
         int128 amount1 = delta.amount1();
-        uint256 amountIn;
-        uint256 amountOut;
-
-        if (params.zeroForOne) {
-            // Swapping token0 for token1: user pays token0 (positive delta0), receives token1 (negative delta1)
-            amountIn = amount0 > 0 ? uint256(int256(amount0)) : 0;
-            amountOut = amount1 < 0 ? uint256(int256(-amount1)) : 0;
-        } else {
-            // Swapping token1 for token0: user pays token1 (positive delta1), receives token0 (negative delta0)
-            amountIn = amount1 > 0 ? uint256(int256(amount1)) : 0;
-            amountOut = amount0 < 0 ? uint256(int256(-amount0)) : 0;
-        }
+        bool degenerate = params.zeroForOne ? (amount0 <= 0 || amount1 >= 0) : (amount1 <= 0 || amount0 >= 0);
 
         // Record TWAP observation: sample the pool's TERMINAL SPOT TICK (slot0) after the
         // swap — a pool-state price that is independent of the swap's size — rather than
-        // the volume-dependent execution price implied by amountIn/amountOut.
-        if (amountIn > 0 && amountOut > 0) {
-            (, int24 tick,,) = poolManager.getSlot0(key.toId());
+        // the volume-dependent execution price implied by the swap amounts. Reuses the
+        // poolId computed above instead of re-hashing the PoolKey via key.toId().
+        if (!degenerate) {
+            (, int24 tick,,) = poolManager.getSlot0(PoolId.wrap(poolId));
             _recordObservation(poolId, tick);
         }
 
@@ -243,7 +256,8 @@ contract AetherHook is IHooks {
     // slither-disable-next-line weak-prng
     function getTwapTick(bytes32 poolId, uint32 secondsAgo) public view returns (int24 avgTick) {
         if (secondsAgo == 0) revert Errors.InsufficientElapsedTime();
-        if (observationCount[poolId] < 2) revert Errors.InsufficientObservations();
+        (uint16 count,) = _meta(poolId);
+        if (count < 2) revert Errors.InsufficientObservations();
 
         uint32 time = uint32(block.timestamp);
         int56 cumulativeNow = _observeCumulative(poolId, time);
@@ -290,10 +304,9 @@ contract AetherHook is IHooks {
         view
         returns (uint32 timestamp, int56 tickCumulative, int24 tick)
     {
-        uint16 count = observationCount[poolId];
+        (uint16 count, uint16 idx) = _meta(poolId);
         if (count == 0) return (0, 0, 0);
 
-        uint16 idx = observationIndex[poolId];
         Observation memory obs = _observations[poolId][idx];
         return (obs.timestamp, obs.tickCumulative, obs.tick);
     }
@@ -328,24 +341,24 @@ contract AetherHook is IHooks {
     // slither-disable-next-line incorrect-equality
     function _recordObservation(bytes32 poolId, int24 tick) internal {
         uint32 time = uint32(block.timestamp);
-        uint16 count = observationCount[poolId];
+        (uint16 count, uint16 index) = _meta(poolId);
 
         // First observation for this pool: initialize slot 0 with zero cumulative.
+        // Packed meta: count = 1, index = 0.
         if (count == 0) {
             _observations[poolId][0] = Observation({timestamp: time, tickCumulative: 0, tick: tick, initialized: true});
-            observationIndex[poolId] = 0;
-            observationCount[poolId] = 1;
+            _observationMeta[poolId] = uint32(1) << 16;
             emit ObservationRecorded(poolId, time, 0, tick);
             return;
         }
 
-        uint16 index = observationIndex[poolId];
         Observation storage last = _observations[poolId][index];
 
         // Same block timestamp as the newest observation: accumulate nothing (zero elapsed
         // delta would break time-weighting) and refresh the terminal tick in place.
+        // Skip the SSTORE when the tick is unchanged (the packed word would be identical).
         if (last.timestamp == time) {
-            last.tick = tick;
+            if (last.tick != tick) last.tick = tick;
             emit ObservationRecorded(poolId, time, last.tickCumulative, tick);
             return;
         }
@@ -356,13 +369,14 @@ contract AetherHook is IHooks {
             cumulative = last.tickCumulative + int56(int256(last.tick)) * int56(uint56(time - last.timestamp));
         }
 
-        // Advance the circular buffer (overwrite the oldest slot once full).
-        uint16 nextIndex = (index + 1) % OBSERVATION_BUFFER_SIZE;
+        // Advance the circular buffer (overwrite the oldest slot once full). 1024 is a
+        // power of two, so masking replaces the modulo division.
+        uint16 nextIndex = (index + 1) & OBSERVATION_BUFFER_MASK;
         _observations[poolId][nextIndex] =
             Observation({timestamp: time, tickCumulative: cumulative, tick: tick, initialized: true});
-        observationIndex[poolId] = nextIndex;
         // Ring is saturated at 1024: the overwritten oldest slot is simply recycled.
-        if (count < OBSERVATION_BUFFER_SIZE) observationCount[poolId] = count + 1;
+        uint16 nextCount = count < OBSERVATION_BUFFER_SIZE ? count + 1 : count;
+        _observationMeta[poolId] = (uint32(nextCount) << 16) | uint32(nextIndex);
 
         emit ObservationRecorded(poolId, time, cumulative, tick);
     }
@@ -373,10 +387,9 @@ contract AetherHook is IHooks {
     /// @return cumulative The (interpolated) tickCumulative at `target`
     // slither-disable-next-line incorrect-equality
     function _observeCumulative(bytes32 poolId, uint32 target) internal view returns (int56 cumulative) {
-        uint16 count = observationCount[poolId];
+        (uint16 count, uint16 newest) = _meta(poolId);
         if (count == 0) revert Errors.InsufficientObservations();
 
-        uint16 newest = observationIndex[poolId];
         Observation storage last = _observations[poolId][newest];
 
         // At or after the newest observation: extrapolate using the latest terminal tick.
@@ -398,15 +411,15 @@ contract AetherHook is IHooks {
         uint16 l = 0;
         uint16 r = count - 1;
         while (l < r) {
-            uint16 mid = uint16((uint256(l) + r) / 2);
-            if (_observations[poolId][(oldest + mid) % OBSERVATION_BUFFER_SIZE].timestamp <= target) {
+            uint16 mid = uint16((uint256(l) + r) >> 1);
+            if (_observations[poolId][(oldest + mid) & OBSERVATION_BUFFER_MASK].timestamp <= target) {
                 l = mid + 1;
             } else {
                 r = mid;
             }
         }
 
-        uint16 loIndex = (oldest + l - 1) % OBSERVATION_BUFFER_SIZE;
+        uint16 loIndex = (oldest + l - 1) & OBSERVATION_BUFFER_MASK;
         Observation storage prior = _observations[poolId][loIndex];
 
         // Exact hit on a stored observation.
@@ -420,7 +433,7 @@ contract AetherHook is IHooks {
 
     /// @notice Ring-buffer index of the oldest live observation
     function _oldestIndex(uint16 count, uint16 newest) internal pure returns (uint16) {
-        return count < OBSERVATION_BUFFER_SIZE ? 0 : (newest + 1) % OBSERVATION_BUFFER_SIZE;
+        return count < OBSERVATION_BUFFER_SIZE ? 0 : (newest + 1) & OBSERVATION_BUFFER_MASK;
     }
 
     /// @notice Convert a tick to a 1e18-scaled price (token1 per token0), optionally inverted
