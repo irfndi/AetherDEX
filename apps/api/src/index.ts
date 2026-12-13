@@ -6,11 +6,13 @@
  */
 
 import { Hono } from "hono"
+import { compress } from "hono/compress"
 import { cors } from "hono/cors"
 import { logger } from "hono/logger"
 import { type AuthVariables, authMiddleware } from "./auth/middleware"
 import { auth } from "./auth/routes"
 import { AtomicCounterDO, OrderBookDO, SiweNonceDO, VolumeAlertHubDO, WebSocketHubDO } from "./durable-objects"
+import { httpCache } from "./middleware/http-cache"
 import { liquidity } from "./routes/liquidity"
 import { pools } from "./routes/pools"
 import { positions } from "./routes/positions"
@@ -85,7 +87,11 @@ type Bindings = {
 // the worker export below is what Cloudflare actually runs.
 export const app = new Hono<{ Bindings: Bindings; Variables: AuthVariables }>()
 
-// Middleware
+// Middleware — BR wire-size reduction (docs/br-api.md): gzip/deflate compression
+// outermost (Workers CompressionStream has no brotli), ETag/Cache-Control inside
+// it so 304 revalidation short-circuits before compression work.
+app.use("*", compress({ threshold: 512 }))
+app.use("*", httpCache())
 app.use("*", logger())
 app.use(
   "*",

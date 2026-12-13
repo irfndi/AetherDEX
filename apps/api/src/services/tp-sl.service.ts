@@ -110,11 +110,14 @@ export interface TpSlService {
     userAddress: string,
     chainId: number,
     limit?: number,
+    offset?: number,
   ) => Effect.Effect<readonly TpSlOrder[], OrderQueryError>
   readonly listByPool: (
     poolId: string,
     chainId: number,
     status?: OrderStatus,
+    limit?: number,
+    offset?: number,
   ) => Effect.Effect<readonly TpSlOrder[], OrderQueryError>
   readonly listPendingByPool: (poolId: string, chainId: number) => Effect.Effect<readonly TpSlOrder[], OrderQueryError>
   readonly cancelOrder: (
@@ -225,13 +228,14 @@ const makeTpSlService = Effect.gen(function* () {
     userAddress: string,
     chainId: number,
     limit = 100,
+    offset = 0,
   ): Effect.Effect<readonly TpSlOrder[], OrderQueryError, never> =>
     Effect.gen(function* () {
       const rows = (yield* sql`
         SELECT * FROM tp_sl_orders
         WHERE chain_id = ${chainId} AND user_address = ${userAddress}
         ORDER BY created_at DESC
-        LIMIT ${limit}
+        LIMIT ${limit} OFFSET ${offset}
       `) as unknown as readonly Record<string, unknown>[]
       return rows.map(rowToOrder)
     }).pipe(Effect.catch((error) => Effect.fail(new OrderQueryError(String(error)))))
@@ -240,13 +244,18 @@ const makeTpSlService = Effect.gen(function* () {
     poolId: string,
     chainId: number,
     status?: OrderStatus,
+    limit?: number,
+    offset = 0,
   ): Effect.Effect<readonly TpSlOrder[], OrderQueryError, never> =>
     Effect.gen(function* () {
+      // No limit = previous unbounded behavior (SQLite LIMIT -1); routes opt into paging.
+      const effectiveLimit = limit ?? -1
       if (status) {
         const rows = (yield* sql`
           SELECT * FROM tp_sl_orders
           WHERE chain_id = ${chainId} AND pool_id = ${poolId} AND status = ${status}
           ORDER BY created_at DESC
+          LIMIT ${effectiveLimit} OFFSET ${offset}
         `) as unknown as readonly Record<string, unknown>[]
         return rows.map(rowToOrder)
       }
@@ -254,6 +263,7 @@ const makeTpSlService = Effect.gen(function* () {
         SELECT * FROM tp_sl_orders
         WHERE chain_id = ${chainId} AND pool_id = ${poolId}
         ORDER BY created_at DESC
+        LIMIT ${effectiveLimit} OFFSET ${offset}
       `) as unknown as readonly Record<string, unknown>[]
       return rows.map(rowToOrder)
     }).pipe(Effect.catch((error) => Effect.fail(new OrderQueryError(String(error)))))

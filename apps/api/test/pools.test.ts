@@ -1,4 +1,5 @@
 import { env } from "cloudflare:test"
+import { decodeCompactPoolList } from "@aetherdex/shared"
 import { beforeAll, describe, expect, it } from "vitest"
 import m0001 from "../migrations/0001_initial_schema.sql?raw"
 import m0002 from "../migrations/0002_seed_data.sql?raw"
@@ -59,6 +60,24 @@ describe("GET /api/v1/pools", () => {
   it("accepts valid sortBy / sortDirection values", async () => {
     const response = await pools.request("/?sortBy=volume&sortDirection=asc", undefined, testEnv)
     expect(response.status).toBe(200)
+  })
+
+  it("BR compact=1 decodes to the default pool representation in fewer bytes", async () => {
+    await seedPool(POOL_ID)
+    const def = await pools.request("/", undefined, testEnv)
+    const defText = await def.text()
+    const res = await pools.request("/?compact=1", undefined, testEnv)
+    expect(res.status).toBe(200)
+    const compactText = await res.text()
+    const decoded = decodeCompactPoolList(JSON.parse(compactText))
+    const defBody = JSON.parse(defText) as { pools: Record<string, unknown>[] }
+    const seeded = decoded.pools.find((p) => p.poolId === POOL_ID)
+    const defSeeded = defBody.pools.find((p) => p.poolId === POOL_ID)
+    expect(seeded).toBeDefined()
+    // Shared Pool shape = default minus the runtime-only per-row chainId.
+    const { chainId: _chainId, ...defShared } = defSeeded as Record<string, unknown>
+    expect(seeded).toEqual(defShared)
+    expect(compactText.length).toBeLessThan(defText.length)
   })
 })
 

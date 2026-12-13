@@ -12,7 +12,8 @@ import { Hono } from "hono"
 import { getAddress } from "viem"
 import { type AuthVariables, requireAuth } from "../auth/middleware"
 import { makeDbLayer } from "../db/client"
-import { parseChainId } from "../lib/chain-id"
+import { parseChainId, parseNonNegativeInteger } from "../lib/chain-id"
+import { compactPositions, wantsCompact } from "../lib/compact"
 import { runEffect } from "../lib/effect-bridge"
 import { circuitBreaker } from "../middleware/circuit-breaker"
 import { rateLimit } from "../middleware/rate-limit"
@@ -50,15 +51,27 @@ positions.get("/users/:address/positions", async (c) => {
   if (!/^0x[a-fA-F0-9]{40}$/.test(address)) {
     return c.json({ error: "Invalid address" }, 400)
   }
+  // BR: additive pagination (defaults preserve the previous fixed limit=100).
+  const requestedLimit = parseNonNegativeInteger(c.req.query("limit") ?? "100")
+  const offset = parseNonNegativeInteger(c.req.query("offset") ?? "0")
+  if (requestedLimit === null || requestedLimit < 1 || requestedLimit > 200) {
+    return c.json({ error: "limit must be an integer from 1 to 200" }, 400)
+  }
+  if (offset === null) return c.json({ error: "offset must be a non-negative integer" }, 400)
 
   try {
     const chainId = Number(c.env.CHAIN_ID)
     if (!Number.isSafeInteger(chainId) || chainId <= 0) return c.json({ error: "Invalid chain configuration" }, 500)
     const program = Effect.gen(function* () {
       const positionService = yield* PositionService
-      return yield* positionService.listByUser(address, 100, chainId)
+      return yield* positionService.listByUser(address, requestedLimit, chainId, offset)
     })
     const list = await runEffect(program.pipe(Effect.provide(positionLayer(c.env.DB))))
+    // BR compact v1 (opt-in): hoisted user/chainId + deduped pool join map.
+    // Envelope user uses the rows' exact stored address (query filters on it verbatim).
+    if (wantsCompact(c)) {
+      return c.json(compactPositions(list, { chainId, user: list[0]?.userAddress ?? address }))
+    }
     return c.json({ positions: list, count: list.length })
   } catch (err) {
     return c.json({ error: String(err) }, 500)
