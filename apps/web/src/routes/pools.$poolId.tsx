@@ -1,6 +1,5 @@
 import { useQuery } from "@tanstack/react-query"
 import { createFileRoute, Link } from "@tanstack/react-router"
-import { Effect } from "effect"
 import { DexScreenerChart } from "../components/DexScreenerChart"
 import { LiquidityForm, type Pool } from "../components/liquidity/LiquidityForm"
 import { TokenChip } from "../components/TokenChip"
@@ -37,16 +36,14 @@ function PoolDetailPage() {
   // Token shape only needs address/symbol/name/decimals from it).
   const token0Query = useQuery({
     queryKey: ["token", pool?.token0Address],
-    queryFn: ({ signal }) =>
-      pool ? Effect.runPromise(fetchTokenByAddress(pool.token0Address, signal)) : Promise.resolve(null),
+    queryFn: ({ signal }) => (pool ? fetchTokenByAddress(pool.token0Address, signal) : Promise.resolve(null)),
     enabled: pool !== null && pool !== undefined,
     staleTime: 60_000,
   })
 
   const token1Query = useQuery({
     queryKey: ["token", pool?.token1Address],
-    queryFn: ({ signal }) =>
-      pool ? Effect.runPromise(fetchTokenByAddress(pool.token1Address, signal)) : Promise.resolve(null),
+    queryFn: ({ signal }) => (pool ? fetchTokenByAddress(pool.token1Address, signal) : Promise.resolve(null)),
     enabled: pool !== null && pool !== undefined,
     staleTime: 60_000,
   })
