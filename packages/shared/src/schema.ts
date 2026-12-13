@@ -35,6 +35,15 @@ export const PoolListResponseSchema = Schema.Struct({
 export type PoolListResponse = Schema.Schema.Type<typeof PoolListResponseSchema>
 
 /**
+ * Decode helpers live with the schemas so consumers (web) never import
+ * `effect` themselves: schemas and decoder then always come from this
+ * package's single effect copy. Throws (Error with issue cause) on invalid input.
+ */
+export function decodePoolListResponse(input: unknown): PoolListResponse {
+  return Schema.decodeUnknownSync(PoolListResponseSchema)(input)
+}
+
+/**
  * Token metadata sourced from the canonical Uniswap default token list
  * (Phase-0 G4). The API validates the list (schema + EIP-55 checksums +
  * chainId filter) before serving.
@@ -67,3 +76,11 @@ export const TokenResponseSchema = Schema.Struct({
 })
 
 export type TokenResponse = Schema.Schema.Type<typeof TokenResponseSchema>
+
+export function decodeTokenListResponse(input: unknown): TokenListResponse {
+  return Schema.decodeUnknownSync(TokenListResponseSchema)(input)
+}
+
+export function decodeTokenResponse(input: unknown): TokenResponse {
+  return Schema.decodeUnknownSync(TokenResponseSchema)(input)
+}

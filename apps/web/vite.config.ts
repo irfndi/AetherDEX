@@ -31,7 +31,8 @@ export default defineConfig(({ mode }) => {
       port: 3000,
     },
     build: {
-      sourcemap: true,
+      // No production sourcemaps: they added ~8.7 MiB to dist (see docs/br-web.md).
+      sourcemap: false,
       target: "es2025",
     },
   }

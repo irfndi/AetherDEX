@@ -1,5 +1,5 @@
 import { Minus, TrendingDown, TrendingUp } from "lucide-react"
-import { useEffect, useMemo, useState } from "react"
+import { useMemo } from "react"
 import { useWebSocket } from "../hooks/useWebSocket"
 
 /** One refreshed token price as broadcast by the API's WebSocket hub DO. */
@@ -65,26 +65,34 @@ export function PriceTicker({
   const defaultWs = `${wsOrigin}/ws/prices/${tokenAddress}?chainId=${chainId}`
   const url = wsUrl ?? defaultWs
 
-  const { data: envelope, isConnected, error } = useWebSocket<PriceEnvelope>({ url })
-
-  // The hub broadcasts ALL token prices (it is a single shared instance); keep the
-  // latest payload for THIS ticker's token, unwrapped out of the frame envelope.
-  // The parent remounts this component with a `key` whenever the token changes, so
-  // no state-reset effect is needed.
-  const [data, setData] = useState<PricePayload | null>(null)
-
-  useEffect(() => {
-    const payload = envelope?.data
-    if (
-      payload &&
+  // The hub broadcasts ALL token prices (it is a single shared instance).
+  // `accept` drops frames for other tokens (and malformed ones) inside the
+  // hook — before any state write — so an irrelevant broadcast costs one
+  // parse here, not a re-render of this ticker. The parent remounts this
+  // component with a `key` whenever the token changes, so no state-reset
+  // effect is needed; accepted envelopes are read straight from hook state.
+  const targetAddress = tokenAddress.toLowerCase()
+  const isForThisTicker = (frame: unknown): boolean => {
+    const payload = (frame as PriceEnvelope | null)?.data
+    return (
+      !!payload &&
       typeof payload.price === "number" &&
       Number.isFinite(payload.price) &&
       typeof payload.tokenAddress === "string" &&
-      payload.tokenAddress.toLowerCase() === tokenAddress.toLowerCase()
-    ) {
-      setData(payload)
-    }
-  }, [envelope, tokenAddress])
+      payload.tokenAddress.toLowerCase() === targetAddress
+    )
+  }
+  const {
+    data: envelope,
+    isConnected,
+    error,
+  } = useWebSocket<PriceEnvelope>({
+    url,
+    accept: isForThisTicker,
+  })
+  // Belt-and-braces: re-check before render (renders now only happen for
+  // accepted frames, so this is one cheap comparison per price tick).
+  const data: PricePayload | null = envelope && isForThisTicker(envelope) ? (envelope.data ?? null) : null
 
   const trend = useMemo(() => {
     if (!data?.change24h) return "neutral"

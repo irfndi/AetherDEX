@@ -5,7 +5,7 @@ import { createRoot } from "react-dom/client"
 import { applyStoredTheme } from "./lib/theme"
 import { queryClient } from "./query-client"
 import { routeTree } from "./routeTree.gen"
-import { AppKitProvider } from "./wagmi"
+import { WagmiProviders } from "./wagmi"
 import "./index.css"
 
 // Set <html data-theme> from localStorage before React mounts to avoid a flash
@@ -23,15 +23,12 @@ declare module "@tanstack/react-router" {
 const rootEl = document.getElementById("root")
 if (!rootEl) throw new Error("Root element not found")
 
-// MotionConfig lives in the swap route (the only motion consumer), wrapped
-// around its LazyMotion boundary, so framer-motion stays out of this entry
-// chunk entirely.
 createRoot(rootEl).render(
   <StrictMode>
-    <AppKitProvider>
+    <WagmiProviders>
       <QueryClientProvider client={queryClient}>
         <RouterProvider router={router} />
       </QueryClientProvider>
-    </AppKitProvider>
+    </WagmiProviders>
   </StrictMode>,
 )

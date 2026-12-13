@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { useAccount, useDisconnect, useSignMessage } from "wagmi"
 
 const API_URL = (import.meta.env.VITE_API_URL ?? "http://localhost:8080/api/v1").replace(/\/$/, "")
@@ -40,10 +40,27 @@ export function useSiweAuth() {
   const { address, chainId, isConnected } = useAccount()
   const { signMessageAsync } = useSignMessage()
   const { disconnect } = useDisconnect()
-  const [state, setState] = useState<AuthState>({
-    isAuthenticated: false,
-    loading: false,
+  // Hydrate from the stored session so a reload does not force a fresh
+  // signature while the server session is still valid.
+  const [state, setState] = useState<AuthState>(() => {
+    const token = readStoredToken()
+    return token ? { isAuthenticated: true, token, loading: false } : { isAuthenticated: false, loading: false }
   })
+
+  // signIn is async wallet I/O: if the account changes (or the hook unmounts)
+  // while the user is signing, the resolved signature belongs to the old
+  // account and must not be stored as the new account's session.
+  const addressRef = useRef(address)
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    addressRef.current = address
+  }, [address])
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   const signIn = useCallback(async () => {
     if (!address || !chainId) {
@@ -99,6 +116,14 @@ export function useSiweAuth() {
         expiresAt: number
       }
 
+      // The account may have switched while the user was signing; a token
+      // minted for the previous address must not become this session.
+      if (!mountedRef.current) return
+      if (addressRef.current !== address) {
+        setState((s) => ({ ...s, loading: false, error: "Account changed during sign-in" }))
+        return
+      }
+
       // 5. Store token with its server-side expiry; sessionStorage so it does
       // not survive the tab (localStorage was script-readable forever).
       sessionStorage.setItem(TOKEN_KEY, token)
@@ -106,6 +131,7 @@ export function useSiweAuth() {
 
       setState({ isAuthenticated: true, userAddress, token, loading: false })
     } catch (err) {
+      if (!mountedRef.current) return
       setState((s) => ({ ...s, loading: false, error: String(err) }))
     }
   }, [address, chainId, signMessageAsync])

@@ -13,8 +13,7 @@ const MAX_UINT160 = 2n ** 160n - 1n
 const MAX_V4_FEE = 1_000_000
 const MAX_V4_TICK_SPACING = 32_767
 type PriceInput =
-  | { readonly kind: "price"; readonly value: string }
-  | { readonly kind: "sqrtPriceX96"; readonly value: string }
+  { readonly kind: "price"; readonly value: string } | { readonly kind: "sqrtPriceX96"; readonly value: string }
 
 export interface PoolCreationFormValues {
   readonly token0: string
