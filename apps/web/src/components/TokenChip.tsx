@@ -1,3 +1,4 @@
+import { X } from "lucide-react"
 import { useState } from "react"
 import { shortenAddress } from "../lib/address"
 import { isSafeImageUrl } from "../lib/image"
@@ -50,9 +51,7 @@ export function TokenChip({ token, onRemove, className = "" }: TokenChipProps) {
           className="btn btn-ghost btn-xs ml-1 h-4 min-h-0 w-4 p-0"
           aria-label={`Remove ${token.symbol}`}
         >
-          <svg className="size-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" role="img" aria-hidden="true">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-          </svg>
+          <X className="size-3" aria-hidden="true" />
         </button>
       )}
     </div>

@@ -219,10 +219,10 @@ function PositionsPage() {
             <span className="badge badge-success badge-outline">From position index</span>
           </div>
           {positions.length > 1 ? (
-            <label className="form-control mt-5 max-w-md">
-              <span className="label-text text-xs uppercase tracking-[0.18em] text-base-content/50">Position</span>
+            <label className="mt-5 max-w-md">
+              <span className="text-xs uppercase tracking-[0.18em] text-base-content/50">Position</span>
               <select
-                className="select select-bordered mt-2 w-full font-mono text-base"
+                className="select mt-2 w-full font-mono text-base"
                 value={selectedPositionId ?? ""}
                 onChange={(event) => setSelectedPositionId(Number(event.target.value))}
               >

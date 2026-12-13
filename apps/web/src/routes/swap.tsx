@@ -1,5 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router"
-import { AnimatePresence, motion } from "framer-motion"
+import { AnimatePresence, domAnimation, LazyMotion, MotionConfig, m } from "framer-motion"
 import { AlertCircle, ArrowDown, CheckCircle2, Settings2 } from "lucide-react"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { useAccount, usePublicClient, useWaitForTransactionReceipt, useWalletClient } from "wagmi"
@@ -267,129 +267,148 @@ function SwapPage() {
   })()
 
   return (
-    <div className="mx-auto max-w-md py-10 px-4">
-      <Card className="contour relative overflow-hidden">
-        <CardBody>
-          <div className="flex flex-col gap-4">
-            <div className="flex items-center justify-between">
-              <h2 className="font-display text-xl font-medium tracking-tight text-base-content">Swap</h2>
-              <div className="dropdown dropdown-end">
-                <button type="button" tabIndex={0} className="btn btn-ghost btn-sm btn-circle" aria-label="Settings">
-                  <Settings2 className="size-4" />
-                </button>
-                {/* biome-ignore lint/a11y/noNoninteractiveTabindex: DaisyUI dropdown requires tabIndex for keyboard navigation */}
-                <ul tabIndex={0} className="dropdown-content menu bg-base-200 rounded-box z-10 w-56 p-2 shadow">
-                  <li className="menu-title">Slippage tolerance</li>
-                  {SLIPPAGE_OPTIONS.map((s) => (
-                    <li key={s}>
-                      <button type="button" onClick={() => setSlippage(s)} className={slippage === s ? "active" : ""}>
-                        {s.toFixed(1)}%
-                      </button>
-                    </li>
-                  ))}
-                </ul>
+    <MotionConfig reducedMotion="user">
+      <LazyMotion features={domAnimation} strict>
+        <div className="mx-auto max-w-md py-10 px-4">
+          <Card className="contour relative overflow-hidden">
+            <CardBody>
+              <div className="flex flex-col gap-4">
+                <div className="flex items-center justify-between">
+                  <h2 className="font-display text-xl font-medium tracking-tight text-base-content">Swap</h2>
+                  <div className="dropdown dropdown-end">
+                    <button
+                      type="button"
+                      tabIndex={0}
+                      className="btn btn-ghost btn-sm btn-circle"
+                      aria-label="Settings"
+                    >
+                      <Settings2 className="size-4" />
+                    </button>
+                    {/* biome-ignore lint/a11y/noNoninteractiveTabindex: DaisyUI dropdown requires tabIndex for keyboard navigation */}
+                    <ul tabIndex={0} className="dropdown-content menu bg-base-200 rounded-box z-10 w-56 p-2 shadow">
+                      <li className="menu-title">Slippage tolerance</li>
+                      {SLIPPAGE_OPTIONS.map((s) => (
+                        <li key={s}>
+                          <button
+                            type="button"
+                            onClick={() => setSlippage(s)}
+                            className={slippage === s ? "active" : ""}
+                          >
+                            {s.toFixed(1)}%
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                </div>
+
+                <SwapAmountField
+                  label="You pay"
+                  value={amountIn}
+                  onChange={setAmountIn}
+                  token={tokenIn}
+                  onTokenChange={setTokenIn}
+                  placeholder="0.0"
+                />
+
+                <div className="-my-2 flex justify-center">
+                  <m.button
+                    type="button"
+                    onClick={handleSwitchTokens}
+                    disabled={!tokenIn || !tokenOut}
+                    className="btn btn-circle btn-sm btn-ghost"
+                    aria-label="Switch tokens"
+                    whileTap={{ scale: 0.9 }}
+                  >
+                    <m.span
+                      animate={tokenIn && tokenOut ? { rotate: 180 } : { rotate: 0 }}
+                      transition={{ duration: 0.3 }}
+                      className="flex"
+                    >
+                      <ArrowDown className="size-4" />
+                    </m.span>
+                  </m.button>
+                </div>
+
+                <SwapAmountField
+                  label="You receive"
+                  value={
+                    quoteLoading
+                      ? "\u00A0"
+                      : quote && tokenOut
+                        ? formatAmount(quote.amountOut, tokenOut.decimals)
+                        : "0.0"
+                  }
+                  onChange={() => {}}
+                  token={tokenOut}
+                  onTokenChange={setTokenOut}
+                  placeholder="0.0"
+                  readOnly
+                />
+
+                <AnimatePresence initial={false}>
+                  {isQuoteValid && quote && tokenIn && tokenOut ? (
+                    <m.div
+                      initial={{ opacity: 0 }}
+                      animate={{ opacity: 1 }}
+                      exit={{ opacity: 0 }}
+                      transition={{ duration: 0.15 }}
+                      className="overflow-hidden rounded-xl border hairline bg-base-200/70 p-3 text-sm"
+                    >
+                      <QuoteDetails quote={quote} tokenIn={tokenIn} tokenOut={tokenOut} />
+                    </m.div>
+                  ) : null}
+                </AnimatePresence>
+
+                {quoteError ? (
+                  <div className="alert alert-error text-sm">
+                    <AlertCircle className="size-4 shrink-0" />
+                    <span>{quoteError}</span>
+                  </div>
+                ) : null}
+
+                {!isConnected ? (
+                  <Button variant="primary" size="lg" fullWidth>
+                    Connect Wallet
+                  </Button>
+                ) : needsAuth ? (
+                  <Button variant="primary" size="lg" fullWidth onClick={() => signIn()} loading={authLoading}>
+                    Sign In to Aether
+                  </Button>
+                ) : (
+                  <Button
+                    variant="primary"
+                    size="lg"
+                    fullWidth
+                    onClick={() => handleSwap()}
+                    disabled={
+                      !isQuoteValid ||
+                      swapState === "building" ||
+                      swapState === "signing" ||
+                      swapState === "pending" ||
+                      isConfirming
+                    }
+                    loading={
+                      swapState === "building" || swapState === "signing" || swapState === "pending" || isConfirming
+                    }
+                  >
+                    {swapButtonLabel}
+                  </Button>
+                )}
+                {recordError ? (
+                  <div className="alert alert-warning text-sm">
+                    <AlertCircle className="size-4 shrink-0" />
+                    <span className="flex-1">{recordError}</span>
+                    <Button variant="primary" size="sm" onClick={() => recordSwap()} loading={recordPending}>
+                      Retry
+                    </Button>
+                  </div>
+                ) : null}
               </div>
-            </div>
-
-            <SwapAmountField
-              label="You pay"
-              value={amountIn}
-              onChange={setAmountIn}
-              token={tokenIn}
-              onTokenChange={setTokenIn}
-              placeholder="0.0"
-            />
-
-            <div className="-my-2 flex justify-center">
-              <motion.button
-                type="button"
-                onClick={handleSwitchTokens}
-                disabled={!tokenIn || !tokenOut}
-                className="btn btn-circle btn-sm btn-ghost"
-                aria-label="Switch tokens"
-                whileTap={{ scale: 0.9 }}
-              >
-                <motion.span
-                  animate={tokenIn && tokenOut ? { rotate: 180 } : { rotate: 0 }}
-                  transition={{ duration: 0.3 }}
-                  className="flex"
-                >
-                  <ArrowDown className="size-4" />
-                </motion.span>
-              </motion.button>
-            </div>
-
-            <SwapAmountField
-              label="You receive"
-              value={
-                quoteLoading ? "\u00A0" : quote && tokenOut ? formatAmount(quote.amountOut, tokenOut.decimals) : "0.0"
-              }
-              onChange={() => {}}
-              token={tokenOut}
-              onTokenChange={setTokenOut}
-              placeholder="0.0"
-              readOnly
-            />
-
-            <AnimatePresence initial={false}>
-              {isQuoteValid && quote && tokenIn && tokenOut ? (
-                <motion.div
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  exit={{ opacity: 0 }}
-                  transition={{ duration: 0.15 }}
-                  className="overflow-hidden rounded-xl border hairline bg-base-200/70 p-3 text-sm"
-                >
-                  <QuoteDetails quote={quote} tokenIn={tokenIn} tokenOut={tokenOut} />
-                </motion.div>
-              ) : null}
-            </AnimatePresence>
-
-            {quoteError ? (
-              <div className="alert alert-error text-sm">
-                <AlertCircle className="size-4 shrink-0" />
-                <span>{quoteError}</span>
-              </div>
-            ) : null}
-
-            {!isConnected ? (
-              <Button variant="primary" size="lg" fullWidth>
-                Connect Wallet
-              </Button>
-            ) : needsAuth ? (
-              <Button variant="primary" size="lg" fullWidth onClick={() => signIn()} loading={authLoading}>
-                Sign In to Aether
-              </Button>
-            ) : (
-              <Button
-                variant="primary"
-                size="lg"
-                fullWidth
-                onClick={() => handleSwap()}
-                disabled={
-                  !isQuoteValid ||
-                  swapState === "building" ||
-                  swapState === "signing" ||
-                  swapState === "pending" ||
-                  isConfirming
-                }
-                loading={swapState === "building" || swapState === "signing" || swapState === "pending" || isConfirming}
-              >
-                {swapButtonLabel}
-              </Button>
-            )}
-            {recordError ? (
-              <div className="alert alert-warning text-sm">
-                <AlertCircle className="size-4 shrink-0" />
-                <span className="flex-1">{recordError}</span>
-                <Button variant="primary" size="sm" onClick={() => recordSwap()} loading={recordPending}>
-                  Retry
-                </Button>
-              </div>
-            ) : null}
-          </div>
-        </CardBody>
-      </Card>
-    </div>
+            </CardBody>
+          </Card>
+        </div>
+      </LazyMotion>
+    </MotionConfig>
   )
 }

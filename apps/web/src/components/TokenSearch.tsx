@@ -201,7 +201,7 @@ export function TokenSearch({ onSelect, selectedToken, placeholder = "Search tok
           }}
           onFocus={() => setIsOpen(true)}
           placeholder={placeholder}
-          className="input input-bordered join-item flex-1"
+          className="input join-item flex-1"
         />
       </div>
 

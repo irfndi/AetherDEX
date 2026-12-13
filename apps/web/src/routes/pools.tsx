@@ -108,7 +108,7 @@ function PoolsIndexPage() {
           />
         </form>
         <fieldset className="flex flex-col gap-1">
-          <legend className="label-text text-xs">Sort by</legend>
+          <legend className="text-xs">Sort by</legend>
           <div className="flex flex-wrap gap-1" id="sort-select">
             {SORT_OPTIONS.map((opt) => (
               <button

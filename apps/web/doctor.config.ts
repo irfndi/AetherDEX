@@ -39,14 +39,6 @@ export default defineConfig({
         files: ["src/routes/swap.tsx"],
         rules: ["react-doctor/no-noninteractive-tabindex"],
       },
-      {
-        // `use-lazy-motion`: swap.tsx imports the full `framer-motion` barrel.
-        // The route is code-split by TanStack Router, so the full import is
-        // already isolated to the on-demand chunk; splitting it further adds
-        // no real loading benefit on an already-lazy route.
-        files: ["src/routes/swap.tsx"],
-        rules: ["react-doctor/use-lazy-motion"],
-      },
     ],
   },
 })
