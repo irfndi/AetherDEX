@@ -177,6 +177,8 @@ jobs:
             exit 1
           fi
           echo "No continue-on-error masks found."
+      - name: Static analysis gates (import boundaries, illegal states, dead exports)
+        run: bun run check:static
       - name: Validate workflow YAML and CodeQL config
         run: |
           set -euo pipefail

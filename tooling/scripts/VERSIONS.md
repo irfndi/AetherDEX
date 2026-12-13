@@ -20,8 +20,8 @@ bump this file deliberately, in the same PR as the gate change.
 ## Runtime / tooling (root devDependencies, from bun.lock)
 
 - TypeScript: 7.0.2 (`tsc`, native Go compiler)
-- @biomejs/biome: 2.5.5
-- vitest: 4.1.10
+- @biomejs/biome: ^2.6.11 (all workspaces unified, 2026-12-13 update)
+- vitest: ^5.1.2
 - Node (CI only, `actions/setup-node`): major-pinned `24`
   (patch floats within the major; lockfile-driven installs make this
   non-load-bearing)
@@ -38,6 +38,20 @@ bump this file deliberately, in the same PR as the gate change.
   digest-pinning is a tracked follow-up, see ci-gates runbook)
 - All third-party GitHub Actions: full-commit-SHA pinned (ci.yml,
   setup action), updated by Renovate.
+
+## 2026-12-13 Dependency Update (all workspaces to latest)
+
+Resolved locally (bun canary dist-tag binary, `packageManager: bun@canary`):
+
+- Bun: 1.4.4 (38afee6c8) — `bun --version`
+- TypeScript: 7.0.2 (`tsc --version`) — `typescript@^7.0.2` is still the latest stable tag
+- Node: v26.15.0 (engines require >=24)
+
+Deliberate holds (not at registry latest, see AGENTS.md exceptions):
+
+- Effect family (`effect`, `@effect/sql-d1`, `@effect/vitest`, `@effect/platform-bun`, `@effect/platform-node`): exact `4.0.0-beta.100` single version across all workspaces. Latest is 4.2.1 GA; upgrading requires migrating `effect/unstable/sql` -> `effect/sql` and `effect/unstable/rpc` -> `effect/rpc` across 17 files plus a workspace-wide typecheck — a deliberate upgrade, not a drive-by bump.
+- `jsbi` (apps/api): `^3.2.5` (latest v3). Latest is 4.3.2, but @uniswap/v3-sdk / v4-sdk / sdk-core all depend on `jsbi ^3.1.4` and JSBI v4 instances throw inside `SwapMath.computeSwapStep`. Guarded in `renovate.json`.
+- Bun stays on the `canary` dist-tag (`packageManager` field); Renovate must not bump it.
 
 ## History
 
