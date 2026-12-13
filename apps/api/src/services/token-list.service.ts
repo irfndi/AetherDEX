@@ -103,12 +103,40 @@ function toTokenInfo(token: ValidatedToken, chainId: number, asOf: number): Toke
   }
 }
 
-function matchesQuery(token: TokenInfo, query: string | undefined): boolean {
-  if (!query || query.length < 1) return true
-  const q = query.toLowerCase()
-  return (
-    token.symbol.toLowerCase().includes(q) || token.name.toLowerCase().includes(q) || token.address.toLowerCase() === q
-  )
+/**
+ * Pre-indexed view of a token list: search fields lowercased once, plus a
+ * by-address map. Route layers are rebuilt per request, so this index lives
+ * at module level keyed by the exact KV payload string — a hit skips the
+ * JSON.parse + per-token mapping + per-token lowercase allocations that a
+ * 3k-token list otherwise pays on every single read.
+ */
+interface IndexedTokens {
+  readonly tokens: readonly TokenInfo[]
+  readonly searchSymbol: readonly string[]
+  readonly searchName: readonly string[]
+  readonly searchAddress: readonly string[]
+  readonly byAddress: ReadonlyMap<string, TokenInfo>
+}
+
+function indexTokens(tokens: readonly TokenInfo[]): IndexedTokens {
+  const searchSymbol: string[] = new Array(tokens.length)
+  const searchName: string[] = new Array(tokens.length)
+  const searchAddress: string[] = new Array(tokens.length)
+  const byAddress = new Map<string, TokenInfo>()
+  tokens.forEach((token, i) => {
+    searchSymbol[i] = token.symbol.toLowerCase()
+    searchName[i] = token.name.toLowerCase()
+    searchAddress[i] = token.address.toLowerCase()
+    byAddress.set(searchAddress[i] as string, token)
+  })
+  return { tokens, searchSymbol, searchName, searchAddress, byAddress }
+}
+
+const indexedByChain = new Map<number, { readonly raw: string; readonly indexed: IndexedTokens }>()
+
+function memoizeIndexed(chainId: number, raw: string, indexed: IndexedTokens): IndexedTokens {
+  indexedByChain.set(chainId, { raw, indexed })
+  return indexed
 }
 
 // --- Implementation ---
@@ -118,15 +146,19 @@ const makeTokenListService = Effect.gen(function* () {
   const fetcher = yield* TokenListFetcher
   const sql = yield* SqlClient.SqlClient
 
-  const readCache = (): Effect.Effect<TokenInfo[] | null, TokenListError> =>
+  const readCache = (): Effect.Effect<IndexedTokens | null, TokenListError> =>
     Effect.tryPromise({
       try: async () => {
         const raw = await deps.kv.get(kvKey(deps.chainId))
         if (!raw) return null
+        // Same payload as last parse → reuse the index (no re-parse / re-lowercase).
+        const memo = indexedByChain.get(deps.chainId)
+        if (memo && memo.raw === raw) return memo.indexed
         const parsed = JSON.parse(raw) as TokenListCachePayload
         // Accept only the versioned envelope; legacy/foreign payloads are treated as a miss.
         if (!parsed || typeof parsed.asOf !== "number" || !Array.isArray(parsed.tokens)) return null
-        return parsed.tokens.map((t) => toTokenInfo(t, deps.chainId, parsed.asOf))
+        const indexed = indexTokens(parsed.tokens.map((t) => toTokenInfo(t, deps.chainId, parsed.asOf)))
+        return memoizeIndexed(deps.chainId, raw, indexed)
       },
       catch: (e) => new TokenListError(`KV cache read failed: ${String(e)}`),
     })
@@ -155,7 +187,7 @@ const makeTokenListService = Effect.gen(function* () {
       Effect.catch(() => Effect.void),
     )
 
-  const refresh = (): Effect.Effect<TokenInfo[], TokenListError> =>
+  const refreshIndexed = (): Effect.Effect<IndexedTokens, TokenListError> =>
     Effect.gen(function* () {
       const doc = yield* fetcher
         .fetchList()
@@ -172,10 +204,11 @@ const makeTokenListService = Effect.gen(function* () {
       // Stamp the refresh time ONCE: every cached read reuses it, so responses report when
       // the list was actually cached/refreshed — never a fabricated per-request Date.now().
       const asOf = Date.now()
+      const raw = JSON.stringify({ asOf, tokens } satisfies TokenListCachePayload)
 
       yield* Effect.tryPromise({
         try: () =>
-          deps.kv.put(kvKey(deps.chainId), JSON.stringify({ asOf, tokens } satisfies TokenListCachePayload), {
+          deps.kv.put(kvKey(deps.chainId), raw, {
             expirationTtl: deps.cacheTtlSeconds,
           }),
         catch: () => undefined,
@@ -183,7 +216,14 @@ const makeTokenListService = Effect.gen(function* () {
 
       yield* writeThroughD1(tokens, asOf)
 
-      return tokens.map((t) => toTokenInfo(t, deps.chainId, asOf))
+      // Seed the memo with the exact payload just written so the next read is a hit.
+      return memoizeIndexed(deps.chainId, raw, indexTokens(tokens.map((t) => toTokenInfo(t, deps.chainId, asOf))))
+    })
+
+  const refresh = (): Effect.Effect<TokenInfo[], TokenListError> =>
+    Effect.gen(function* () {
+      const indexed = yield* refreshIndexed()
+      return [...indexed.tokens]
     })
 
   const readD1Cache = (): Effect.Effect<TokenInfo[], never> =>
@@ -191,7 +231,7 @@ const makeTokenListService = Effect.gen(function* () {
     // writeThroughD1 with source = 'token-list') may serve as fallback content —
     // never user-curated rows upserted via token.service.
     sql`
-      SELECT * FROM tokens
+      SELECT chain_id, address, symbol, name, decimals, logo_url, is_verified, is_native, total_supply, created_at, updated_at FROM tokens
       WHERE source = 'token-list' AND is_verified = 1 AND chain_id = ${deps.chainId}
       ORDER BY symbol ASC
       LIMIT 500
@@ -203,34 +243,48 @@ const makeTokenListService = Effect.gen(function* () {
   const readD1Token = (address: string): Effect.Effect<TokenInfo | null, TokenListError> =>
     Effect.gen(function* () {
       const rows = (yield* sql`
-        SELECT * FROM tokens
+        SELECT chain_id, address, symbol, name, decimals, logo_url, is_verified, is_native, total_supply, created_at, updated_at FROM tokens
         WHERE source = 'token-list' AND is_verified = 1 AND chain_id = ${deps.chainId} AND LOWER(address) = LOWER(${address})
       `) as unknown as readonly Record<string, unknown>[]
       if (rows.length === 0) return null
       return rowToToken(rows[0] as Record<string, unknown>)
     }).pipe(Effect.mapError((e) => new TokenListError(`Token list unavailable: ${String(e)}`)))
 
-  const applyOptions = (tokens: readonly TokenInfo[], options?: TokenSearchOptions): TokenInfo[] => {
+  const applyOptions = (indexed: IndexedTokens, options?: TokenSearchOptions): TokenInfo[] => {
     // Defensive: a non-finite limit (e.g. NaN from a bad caller) or a negative one must
     // fall back to the default — NaN slices to an empty set (slice(0, NaN) → slice(0, 0))
     // and a negative value silently drops trailing entries (slice(0, -n)).
     const rawLimit = options?.limit
     const limit = Math.min(rawLimit === undefined || !Number.isFinite(rawLimit) || rawLimit < 0 ? 100 : rawLimit, 500)
-    return tokens.filter((t) => matchesQuery(t, options?.query)).slice(0, limit)
+    const query = options?.query
+    if (!query) return indexed.tokens.slice(0, limit)
+    const q = query.toLowerCase()
+    const out: TokenInfo[] = []
+    // Pre-lowercased index: per request this is one lowercase of the query, not 3 per token.
+    for (let i = 0; i < indexed.tokens.length && out.length < limit; i++) {
+      if (
+        (indexed.searchSymbol[i] as string).includes(q) ||
+        (indexed.searchName[i] as string).includes(q) ||
+        indexed.searchAddress[i] === q
+      ) {
+        out.push(indexed.tokens[i] as TokenInfo)
+      }
+    }
+    return out
   }
 
   /** KV cache → fresh fetch (re-caching) → D1 cache; fail only if all miss. */
-  const resolveTokens = (): Effect.Effect<TokenInfo[], TokenListError> =>
+  const resolveTokens = (): Effect.Effect<IndexedTokens, TokenListError> =>
     Effect.gen(function* () {
       // A cache read failure is a cache miss, not a hard failure.
       const cached = yield* readCache().pipe(Effect.catch(() => Effect.succeed(null)))
       if (cached) return cached
 
-      return yield* refresh().pipe(
+      return yield* refreshIndexed().pipe(
         Effect.catch((fetchErr) =>
           Effect.gen(function* () {
             const d1Cache = yield* readD1Cache()
-            if (d1Cache.length > 0) return d1Cache
+            if (d1Cache.length > 0) return indexTokens(d1Cache)
             return yield* Effect.fail(new TokenListError(`Token list unavailable: ${fetchErr.cause}`))
           }),
         ),
@@ -239,8 +293,8 @@ const makeTokenListService = Effect.gen(function* () {
 
   const listTokens = (options?: TokenSearchOptions): Effect.Effect<TokenInfo[], TokenListError> =>
     Effect.gen(function* () {
-      const tokens = yield* resolveTokens()
-      return applyOptions(tokens, options)
+      const indexed = yield* resolveTokens()
+      return applyOptions(indexed, options)
     })
 
   const getToken = (address: string): Effect.Effect<TokenInfo | null, TokenListError> =>
@@ -248,17 +302,15 @@ const makeTokenListService = Effect.gen(function* () {
       // KV has the complete canonical list: an address absent from it is authoritative.
       const cached = yield* readCache().pipe(Effect.catch(() => Effect.succeed(null)))
       if (cached) {
-        const lower = address.toLowerCase()
-        return cached.find((t) => t.address.toLowerCase() === lower) ?? null
+        return cached.byAddress.get(address.toLowerCase()) ?? null
       }
       // KV miss: refresh (fetch + re-cache). On fetch failure fall back to an
       // uncapped direct D1 lookup by address, so a canonical token beyond the
       // listTokens 500-row cap still resolves.
-      const tokens = yield* refresh().pipe(
-        Effect.catch(() => readD1Token(address).pipe(Effect.map((t) => (t ? [t] : [])))),
+      const indexed = yield* refreshIndexed().pipe(
+        Effect.catch(() => readD1Token(address).pipe(Effect.map((t) => indexTokens(t ? [t] : [])))),
       )
-      const lower = address.toLowerCase()
-      return tokens.find((t) => t.address.toLowerCase() === lower) ?? null
+      return indexed.byAddress.get(address.toLowerCase()) ?? null
     })
 
   return { listTokens, getToken, refresh }

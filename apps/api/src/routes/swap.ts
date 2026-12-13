@@ -173,7 +173,7 @@ swap.get("/quote", async (c) => {
         slippageTolerance,
       })
     })
-    const quote = await Effect.runPromise(program.pipe(Effect.provide(swapServiceLayer(c.env))))
+    const quote = await runEffect(program.pipe(Effect.provide(swapServiceLayer(c.env))))
     // Phase 4 fee invariant: swaps are protocol-fee-free (only deposits pay); additive metadata only.
     // BR compact: ?compact=1 drops the immutable zero breakdown (145B of every quote).
     const body = { ...quote, protocolFee: ZERO_PROTOCOL_FEE_BREAKDOWN }
@@ -220,7 +220,7 @@ swap.post(
         const swapService = yield* SwapService
         return yield* swapService.buildCalldata(quote, recipient)
       })
-      const calldata = await Effect.runPromise(program.pipe(Effect.provide(swapServiceLayer(c.env))))
+      const calldata = await runEffect(program.pipe(Effect.provide(swapServiceLayer(c.env))))
       // Phase 4 fee invariant: swap calldata carries no protocol fee; additive indicator only.
       const body = { ...calldata, protocolFee: ZERO_PROTOCOL_FEE_BREAKDOWN }
       return c.json(wantsCompact(c) ? stripZeroProtocolFee(body) : body)
