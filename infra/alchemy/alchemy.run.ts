@@ -1,5 +1,5 @@
+import * as Cloudflare from "@alchemy.run/cloudflare"
 import * as Alchemy from "alchemy"
-import * as Cloudflare from "alchemy/Cloudflare"
 import * as Output from "alchemy/Output"
 import * as Effect from "effect/Effect"
 
@@ -71,7 +71,7 @@ export default Alchemy.Stack(
 
     const database = yield* Cloudflare.D1.Database("MainDatabase", {
       name: `aetherdex-main-${suffix}`,
-      migrationsDir: "../../apps/api/migrations",
+      migrations: "../../apps/api/migrations",
     })
     const cache = yield* Cloudflare.KV.Namespace("Cache", {
       title: `aetherdex-cache-${suffix}`,
@@ -110,8 +110,7 @@ export default Alchemy.Stack(
     const worker = yield* Cloudflare.Worker("Api", {
       name: `aetherdex-api-${suffix}`,
       main: "../../apps/api/src/index.ts",
-      url: true,
-      subdomain: { enabled: true, previewsEnabled: true },
+      workersDev: { enabled: true, previewsEnabled: true },
       compatibility: {
         date: "2026-06-29",
         flags: ["nodejs_compat", "global_fetch_strictly_public"],

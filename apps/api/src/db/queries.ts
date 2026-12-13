@@ -16,6 +16,16 @@ import {
   type Transaction,
 } from "./schema"
 
+/**
+ * Read queries below use explicit column lists matching the rowTo* converters
+ * (written out literally in each SELECT) — `SELECT *` ships unused columns
+ * (e.g. tokens.source) on every row of every hot read.
+ */
+
+/** SQLite treats a negative LIMIT as unbounded and NaN errors — always emit a sane bounded limit. */
+const clampLimit = (limit: number, fallback: number, max = 500): number =>
+  Number.isFinite(limit) && limit >= 0 ? Math.min(Math.floor(limit), max) : fallback
+
 /* ============ TOKENS ============ */
 
 export const getTokenByAddress = (address: string, chainId = 1) =>
@@ -33,7 +43,7 @@ export const listVerifiedTokens = (limit = 100, chainId = 1) =>
     // Chain-qualified: without chain_id the (chain_id, is_verified, symbol)
     // index cannot seek and other chains' tokens leak into the result.
     const rows =
-      yield* sql`SELECT chain_id, address, symbol, name, decimals, logo_url, is_verified, is_native, total_supply, created_at, updated_at FROM tokens WHERE chain_id = ${chainId} AND is_verified = 1 ORDER BY symbol LIMIT ${limit}`
+      yield* sql`SELECT chain_id, address, symbol, name, decimals, logo_url, is_verified, is_native, total_supply, created_at, updated_at FROM tokens WHERE chain_id = ${chainId} AND is_verified = 1 ORDER BY symbol LIMIT ${clampLimit(limit, 100)}`
     return rows.map((r) => rowToToken(r as Record<string, unknown>))
   })
 
@@ -72,7 +82,7 @@ export const listActivePools = (limit = 50, chainId = 1) =>
       SELECT chain_id, pool_id, token0_address, token1_address, fee, tick_spacing, hook_address, sqrt_price_x96, current_tick, liquidity, tvl_usd, volume_24h_usd, fees_24h_usd, is_active, created_at, updated_at FROM pools
       WHERE chain_id = ${chainId} AND is_active = 1
       ORDER BY tvl_usd DESC
-      LIMIT ${limit}
+      LIMIT ${clampLimit(limit, 50)}
     `
     return rows.map((r) => rowToPool(r as Record<string, unknown>))
   })
@@ -104,7 +114,7 @@ export const getTransactionsByUser = (userAddress: string, limit = 50, chainId =
     // idx_tx_chain_user per chain and temp-sorts; with it, the index seek
     // already yields block_timestamp DESC order (measured 5x on fixture).
     const rows =
-      yield* sql`SELECT id, chain_id, tx_hash, user_address, pool_id, tx_type, token_in, token_out, amount_in, amount_out, amount_usd, gas_used, gas_price, block_number, block_timestamp, status, created_at FROM transactions WHERE chain_id = ${chainId} AND user_address = ${userAddress} ORDER BY block_timestamp DESC LIMIT ${limit}`
+      yield* sql`SELECT id, chain_id, tx_hash, user_address, pool_id, tx_type, token_in, token_out, amount_in, amount_out, amount_usd, gas_used, gas_price, block_number, block_timestamp, status, created_at FROM transactions WHERE chain_id = ${chainId} AND user_address = ${userAddress} ORDER BY block_timestamp DESC LIMIT ${clampLimit(limit, 50)}`
     return rows.map((r) => rowToTransaction(r as Record<string, unknown>))
   })
 

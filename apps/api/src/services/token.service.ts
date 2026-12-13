@@ -5,6 +5,7 @@
 
 import { Context, Effect, Layer } from "effect"
 import { SqlClient } from "effect/unstable/sql"
+import { getAddress } from "viem"
 import { rowToToken } from "../db/schema"
 
 // --- Types ---
@@ -80,8 +81,26 @@ const makeTokenService = Effect.gen(function* () {
 
   const getToken = (address: string): Effect.Effect<TokenInfo | null, TokenReadError, never> =>
     Effect.gen(function* () {
+      // Fast path: exact / EIP-55-checksummed equality hits the (chain_id, address)
+      // unique index, whereas LOWER(address) forces a full scan. Rows are stored
+      // checksummed (canonical list) or as-supplied (user upserts), so try both
+      // spellings first and fall back to the case-insensitive scan on a miss.
+      let checksummed: string | null = null
+      try {
+        checksummed = getAddress(address)
+      } catch {
+        checksummed = null
+      }
+      const exactRows = (checksummed && checksummed !== address
+        ? yield* sql`SELECT chain_id, address, symbol, name, decimals, logo_url, is_verified, is_native, total_supply, created_at, updated_at FROM tokens WHERE chain_id = ${deps.chainId} AND (address = ${address} OR address = ${checksummed})`
+        : yield* sql`SELECT chain_id, address, symbol, name, decimals, logo_url, is_verified, is_native, total_supply, created_at, updated_at FROM tokens WHERE chain_id = ${deps.chainId} AND address = ${address}`) as unknown as readonly Record<
+        string,
+        unknown
+      >[]
+      if (exactRows.length > 0) return rowToToken(exactRows[0] as Record<string, unknown>)
+
       const rows =
-        (yield* sql`SELECT * FROM tokens WHERE LOWER(address) = LOWER(${address}) AND chain_id = ${deps.chainId}`) as unknown as readonly Record<
+        (yield* sql`SELECT chain_id, address, symbol, name, decimals, logo_url, is_verified, is_native, total_supply, created_at, updated_at FROM tokens WHERE LOWER(address) = LOWER(${address}) AND chain_id = ${deps.chainId}`) as unknown as readonly Record<
           string,
           unknown
         >[]
@@ -104,14 +123,14 @@ const makeTokenService = Effect.gen(function* () {
       if (verified === true && search && search.length >= 2) {
         const searchPattern = `%${search.toLowerCase()}%`
         rows = (yield* sql`
-          SELECT * FROM tokens
+          SELECT chain_id, address, symbol, name, decimals, logo_url, is_verified, is_native, total_supply, created_at, updated_at FROM tokens
           WHERE chain_id = ${deps.chainId} AND is_verified = 1 AND (LOWER(symbol) LIKE ${searchPattern} OR LOWER(name) LIKE ${searchPattern})
           ORDER BY symbol ASC
           LIMIT ${limit}
         `) as unknown as readonly Record<string, unknown>[]
       } else if (verified === true) {
         rows = (yield* sql`
-          SELECT * FROM tokens
+          SELECT chain_id, address, symbol, name, decimals, logo_url, is_verified, is_native, total_supply, created_at, updated_at FROM tokens
           WHERE chain_id = ${deps.chainId} AND is_verified = 1
           ORDER BY symbol ASC
           LIMIT ${limit}
@@ -119,14 +138,14 @@ const makeTokenService = Effect.gen(function* () {
       } else if (search && search.length >= 2) {
         const searchPattern = `%${search.toLowerCase()}%`
         rows = (yield* sql`
-          SELECT * FROM tokens
+          SELECT chain_id, address, symbol, name, decimals, logo_url, is_verified, is_native, total_supply, created_at, updated_at FROM tokens
           WHERE chain_id = ${deps.chainId} AND (LOWER(symbol) LIKE ${searchPattern} OR LOWER(name) LIKE ${searchPattern})
           ORDER BY is_verified DESC, symbol ASC
           LIMIT ${limit}
         `) as unknown as readonly Record<string, unknown>[]
       } else {
         rows = (yield* sql`
-          SELECT * FROM tokens
+          SELECT chain_id, address, symbol, name, decimals, logo_url, is_verified, is_native, total_supply, created_at, updated_at FROM tokens
           WHERE chain_id = ${deps.chainId}
           ORDER BY is_verified DESC, symbol ASC
           LIMIT ${limit}
@@ -141,7 +160,7 @@ const makeTokenService = Effect.gen(function* () {
       if (query.length < 2) return []
       const searchPattern = `%${query.toLowerCase()}%`
       const rows = (yield* sql`
-        SELECT * FROM tokens
+        SELECT chain_id, address, symbol, name, decimals, logo_url, is_verified, is_native, total_supply, created_at, updated_at FROM tokens
         WHERE chain_id = ${deps.chainId} AND (LOWER(symbol) LIKE ${searchPattern} OR LOWER(name) LIKE ${searchPattern})
         ORDER BY is_verified DESC, symbol ASC
         LIMIT 50
@@ -152,7 +171,7 @@ const makeTokenService = Effect.gen(function* () {
   const getVerifiedTokens = (): Effect.Effect<TokenInfo[], TokenListError, never> =>
     Effect.gen(function* () {
       const rows = (yield* sql`
-        SELECT * FROM tokens
+        SELECT chain_id, address, symbol, name, decimals, logo_url, is_verified, is_native, total_supply, created_at, updated_at FROM tokens
         WHERE chain_id = ${deps.chainId} AND is_verified = 1
         ORDER BY symbol ASC
         LIMIT 100
