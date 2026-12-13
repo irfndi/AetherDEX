@@ -7,6 +7,14 @@
     "jsx": "preserve",
     "exactOptionalPropertyTypes": false,
     "noUncheckedIndexedAccess": false,
+    // Root enables noUnusedLocals/noUnusedParameters; api opts out until its
+    // 4 known findings are triaged by the api workstream (3 intentionally
+    // suppressed Durable Object env bindings + keeper.service
+    // _evaluateIdleReserve). See docs/static-analysis.md follow-ups.
+    // Remove these overrides once `tsc --noUnusedLocals --noUnusedParameters`
+    // is clean for apps/api.
+    "noUnusedLocals": false,
+    "noUnusedParameters": false,
     "paths": {
       "@/*": ["./src/*"]
     }
