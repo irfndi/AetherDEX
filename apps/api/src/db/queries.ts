@@ -16,12 +16,23 @@ import {
   type Transaction,
 } from "./schema"
 
+/**
+ * Read queries below use explicit column lists matching the rowTo* converters
+ * (written out literally in each SELECT) — `SELECT *` ships unused columns
+ * (e.g. tokens.source) on every row of every hot read.
+ */
+
+/** SQLite treats a negative LIMIT as unbounded and NaN errors — always emit a sane bounded limit. */
+const clampLimit = (limit: number, fallback: number, max = 500): number =>
+  Number.isFinite(limit) && limit >= 0 ? Math.min(Math.floor(limit), max) : fallback
+
 /* ============ TOKENS ============ */
 
 export const getTokenByAddress = (address: string, chainId = 1) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
-    const rows = yield* sql`SELECT * FROM tokens WHERE chain_id = ${chainId} AND address = ${address}`
+    const rows =
+      yield* sql`SELECT chain_id, address, symbol, name, decimals, logo_url, is_verified, is_native, total_supply, created_at, updated_at FROM tokens WHERE chain_id = ${chainId} AND address = ${address}`
     if (rows.length === 0) return null
     return rowToToken(rows[0] as Record<string, unknown>)
   })
@@ -29,7 +40,8 @@ export const getTokenByAddress = (address: string, chainId = 1) =>
 export const listVerifiedTokens = (limit = 100) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
-    const rows = yield* sql`SELECT * FROM tokens WHERE is_verified = 1 ORDER BY symbol LIMIT ${limit}`
+    const rows =
+      yield* sql`SELECT chain_id, address, symbol, name, decimals, logo_url, is_verified, is_native, total_supply, created_at, updated_at FROM tokens WHERE is_verified = 1 ORDER BY symbol LIMIT ${clampLimit(limit, 100)}`
     return rows.map((r) => rowToToken(r as Record<string, unknown>))
   })
 
@@ -55,7 +67,8 @@ export const upsertToken = (token: Omit<Token, "createdAt" | "updatedAt">) =>
 export const getPoolById = (poolId: string, chainId = 1) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
-    const rows = yield* sql`SELECT * FROM pools WHERE chain_id = ${chainId} AND pool_id = ${poolId}`
+    const rows =
+      yield* sql`SELECT chain_id, pool_id, token0_address, token1_address, fee, tick_spacing, hook_address, sqrt_price_x96, current_tick, liquidity, tvl_usd, volume_24h_usd, fees_24h_usd, is_active, created_at, updated_at FROM pools WHERE chain_id = ${chainId} AND pool_id = ${poolId}`
     if (rows.length === 0) return null
     return rowToPool(rows[0] as Record<string, unknown>)
   })
@@ -64,10 +77,10 @@ export const listActivePools = (limit = 50, chainId = 1) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
     const rows = yield* sql`
-      SELECT * FROM pools
+      SELECT chain_id, pool_id, token0_address, token1_address, fee, tick_spacing, hook_address, sqrt_price_x96, current_tick, liquidity, tvl_usd, volume_24h_usd, fees_24h_usd, is_active, created_at, updated_at FROM pools
       WHERE chain_id = ${chainId} AND is_active = 1
       ORDER BY tvl_usd DESC
-      LIMIT ${limit}
+      LIMIT ${clampLimit(limit, 50)}
     `
     return rows.map((r) => rowToPool(r as Record<string, unknown>))
   })
@@ -96,7 +109,7 @@ export const getTransactionsByUser = (userAddress: string, limit = 50) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
     const rows =
-      yield* sql`SELECT * FROM transactions WHERE user_address = ${userAddress} ORDER BY block_timestamp DESC LIMIT ${limit}`
+      yield* sql`SELECT id, chain_id, tx_hash, user_address, pool_id, tx_type, token_in, token_out, amount_in, amount_out, amount_usd, gas_used, gas_price, block_number, block_timestamp, status, created_at FROM transactions WHERE user_address = ${userAddress} ORDER BY block_timestamp DESC LIMIT ${clampLimit(limit, 50)}`
     return rows.map((r) => rowToTransaction(r as Record<string, unknown>))
   })
 
@@ -127,7 +140,8 @@ export const upsertUser = (address: string) =>
 export const getUser = (address: string) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
-    const rows = yield* sql`SELECT * FROM users WHERE address = ${address}`
+    const rows =
+      yield* sql`SELECT address, nonce, first_seen_at, last_active_at, tx_count, total_volume_usd FROM users WHERE address = ${address}`
     if (rows.length === 0) return null
     return rowToUser(rows[0] as Record<string, unknown>)
   })
@@ -198,8 +212,10 @@ export const setIndexerCursor = (chainId: number, indexer: string, nextBlock: bi
 export const listLiquidityEvents = (chainId: number, protocol: "v3" | "v4", tokenId: string) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
+    // Intentionally unbounded: the position reducer replays a token's full event
+    // history, so a LIMIT here could silently truncate replay. Rows are per-tokenId.
     const rows = yield* sql`
-      SELECT * FROM liquidity_events
+      SELECT id, chain_id, protocol, event_type, tx_hash, log_index, block_number, block_timestamp, pool_id, token_id, owner_address, tick_lower, tick_upper, liquidity_delta, amount0, amount1, created_at FROM liquidity_events
       WHERE chain_id = ${chainId} AND protocol = ${protocol} AND token_id = ${tokenId}
       ORDER BY block_number ASC, log_index ASC
     `
