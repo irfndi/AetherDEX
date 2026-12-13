@@ -14,6 +14,17 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null
 }
 
+/**
+ * Abort errors keep their identity: TanStack Query treats a rejected
+ * AbortError from a cancelled queryFn as cancellation, not a failure to
+ * surface (and retry). Everything else is wrapped with the call-site label.
+ */
+function fetchError(label: string, cause: unknown): Error | DOMException {
+  if (cause instanceof DOMException && cause.name === "AbortError") return cause
+  if (cause instanceof Error && cause.name === "AbortError") return cause
+  return new Error(`${label}: ${String(cause)}`)
+}
+
 export interface ListPoolsOptions {
   sortBy?: "tvl" | "volume" | "fees" | "created"
   sortDirection?: "asc" | "desc"
@@ -34,14 +45,14 @@ export function listPools(limit = 50, offset = 0, options: ListPoolsOptions = {}
     }
     const res = yield* Effect.tryPromise({
       try: () => fetch(`${API_URL}/pools?${params.toString()}`, { signal: options.signal ?? null }),
-      catch: (e) => new Error(`Pools fetch failed: ${String(e)}`),
+      catch: (e) => fetchError("Pools fetch failed", e),
     })
     if (!res.ok) {
       return yield* Effect.fail(new Error(`Pools fetch failed: HTTP ${res.status}`))
     }
     const json: unknown = yield* Effect.tryPromise({
       try: () => res.json(),
-      catch: (e) => new Error(`Pools parse failed: ${String(e)}`),
+      catch: (e) => fetchError("Pools parse failed", e),
     })
     return yield* Schema.decodeUnknownEffect(PoolListResponseSchema)(json)
   })
@@ -67,14 +78,14 @@ export function fetchTokens(options: FetchTokensOptions = {}) {
     }
     const res = yield* Effect.tryPromise({
       try: () => fetch(`${API_URL}/tokens?${params.toString()}`, { signal: options.signal ?? null }),
-      catch: (e) => new Error(`Tokens fetch failed: ${String(e)}`),
+      catch: (e) => fetchError("Tokens fetch failed", e),
     })
     if (!res.ok) {
       return yield* Effect.fail(new Error(`Tokens fetch failed: HTTP ${res.status}`))
     }
     const json: unknown = yield* Effect.tryPromise({
       try: () => res.json(),
-      catch: (e) => new Error(`Tokens parse failed: ${String(e)}`),
+      catch: (e) => fetchError("Tokens parse failed", e),
     })
     return yield* Schema.decodeUnknownEffect(TokenListResponseSchema)(json)
   })
@@ -84,7 +95,7 @@ export function fetchTokenByAddress(address: string, signal?: AbortSignal) {
   return Effect.gen(function* () {
     const res = yield* Effect.tryPromise({
       try: () => fetch(`${API_URL}/tokens/${address}`, { signal: signal ?? null }),
-      catch: (e) => new Error(`Token fetch failed: ${String(e)}`),
+      catch: (e) => fetchError("Token fetch failed", e),
     })
     if (res.status === 404) {
       return null

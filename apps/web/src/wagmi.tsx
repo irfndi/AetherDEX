@@ -2,7 +2,7 @@ import { base, baseSepolia, mainnet, sepolia } from "@reown/appkit/networks"
 import { createAppKit } from "@reown/appkit/react"
 import { WagmiAdapter } from "@reown/appkit-adapter-wagmi"
 import type { ReactNode } from "react"
-import { type Config, cookieStorage, createStorage, WagmiProvider } from "wagmi"
+import { type Config, cookieToInitialState, WagmiProvider } from "wagmi"
 
 const networks = [mainnet, sepolia, base, baseSepolia] as unknown as [
   Parameters<typeof createAppKit>[0]["networks"][number],
@@ -20,8 +20,10 @@ function getAppKitConfig(): Config | null {
   // Get a Reown project ID from https://cloud.reown.com
   const projectId = import.meta.env.VITE_REOWN_PROJECT_ID
   if (!projectId) return null
+  // No storage override: this is a Vite SPA (ssr: false), so wagmi's default
+  // localStorage storage applies. Cookie storage is wagmi's SSR mechanism and
+  // its unencoded cookie value can be truncated or split on special chars.
   const wagmiAdapter = new WagmiAdapter({
-    storage: createStorage({ storage: cookieStorage }),
     ssr: false,
     projectId,
     networks,
@@ -72,5 +74,13 @@ export function AppKitProvider({ children }: { children: ReactNode }) {
       </div>
     )
   }
-  return <WagmiProvider config={config}>{children}</WagmiProvider>
+  // One-time migration: restore any connection persisted by the previous
+  // cookie-storage setup so existing users stay connected after the switch
+  // to localStorage.
+  const initialState = typeof document !== "undefined" ? cookieToInitialState(config, document.cookie) : undefined
+  return (
+    <WagmiProvider config={config} initialState={initialState}>
+      {children}
+    </WagmiProvider>
+  )
 }
