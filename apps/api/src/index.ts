@@ -11,6 +11,7 @@ import { cors } from "hono/cors"
 import { logger } from "hono/logger"
 import { type AuthVariables, authMiddleware } from "./auth/middleware"
 import { auth } from "./auth/routes"
+import { pruneStalePriceCache } from "./db/prune"
 import { AtomicCounterDO, OrderBookDO, SiweNonceDO, VolumeAlertHubDO, WebSocketHubDO } from "./durable-objects"
 import { runEffect } from "./lib/effect-bridge"
 import { liquidity } from "./routes/liquidity"
@@ -157,19 +158,22 @@ const probe = (run: () => Promise<unknown>): Effect.Effect<HealthCheck, never> =
 
 // Health check with deep dependency probes
 app.get("/health", async (c) => {
+  // Independent probes: run concurrently so health latency is max(), not sum().
   const checks = await runEffect(
-    Effect.gen(function* () {
-      const d1 = yield* probe(async () => {
-        await c.env.DB.prepare("SELECT 1").first()
-      })
-      const kv = yield* probe(async () => {
-        await c.env.CACHE.get("health-check-probe")
-      })
-      const r2 = yield* probe(async () => {
-        await c.env.STORAGE.list({ limit: 1 })
-      })
-      return { d1, kv, r2 }
-    }),
+    Effect.all(
+      {
+        d1: probe(async () => {
+          await c.env.DB.prepare("SELECT 1").first()
+        }),
+        kv: probe(async () => {
+          await c.env.CACHE.get("health-check-probe")
+        }),
+        r2: probe(async () => {
+          await c.env.STORAGE.list({ limit: 1 })
+        }),
+      },
+      { concurrency: "unbounded" },
+    ),
   )
   const allHealthy = Object.values(checks).every((check) => check.healthy)
   return c.json(
@@ -295,6 +299,15 @@ const worker = {
 
   async scheduled(event: ScheduledEvent, env: Bindings, ctx: ExecutionContext) {
     await handleScheduled(event, env, ctx)
+    // Storage hygiene: price_cache rows past the read freshness window are
+    // never served again; prune them in bounded batches (db/prune.ts).
+    ctx.waitUntil(
+      pruneStalePriceCache(env.DB)
+        .then((deleted) => {
+          if (deleted > 0) console.log(`[Prune] deleted ${deleted} stale price_cache row(s)`)
+        })
+        .catch((err) => console.error("Cron price-cache prune error:", err)),
+    )
   },
 }
 

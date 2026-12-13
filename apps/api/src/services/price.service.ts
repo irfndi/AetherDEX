@@ -153,6 +153,46 @@ function readD1Price(
   }).pipe(Effect.catch(() => Effect.succeed(Option.none<PriceData>())))
 }
 
+/**
+ * Batched D1 cache read: one `IN (...)` query for all cache misses instead of
+ * one point lookup per token. Freshness rules mirror `readD1Price` exactly.
+ */
+function readD1PricesBatch(
+  db: D1Database,
+  tokenAddresses: readonly string[],
+  chainId: number,
+): Effect.Effect<Map<string, PriceData>, never> {
+  if (tokenAddresses.length === 0) return Effect.succeed(new Map())
+  const placeholders = tokenAddresses.map(() => "?").join(", ")
+  return Effect.tryPromise({
+    try: async () => {
+      const res = await db
+        .prepare(
+          `SELECT token_address, price_usd, updated_at FROM price_cache WHERE chain_id = ? AND token_address IN (${placeholders})`,
+        )
+        .bind(chainId, ...tokenAddresses)
+        .all<{ token_address: string; price_usd: number; updated_at: number }>()
+      const out = new Map<string, PriceData>()
+      const now = Date.now()
+      for (const row of res.results) {
+        const rowUpdatedAtMs = row.updated_at > 1e12 ? row.updated_at : row.updated_at * 1000
+        if (now - rowUpdatedAtMs > D1_FRESHNESS_MS) continue
+        out.set(row.token_address, {
+          tokenAddress: row.token_address,
+          priceUsd: row.price_usd,
+          source: "d1-cache" as const,
+          updatedAt: rowUpdatedAtMs,
+        })
+      }
+      return out
+    },
+    catch: () => new Map<string, PriceData>(),
+  }).pipe(Effect.catch(() => Effect.succeed(new Map<string, PriceData>()))) as Effect.Effect<
+    Map<string, PriceData>,
+    never
+  >
+}
+
 function writeD1Price(db: D1Database, data: PriceData, chainId: number): Effect.Effect<void, never> {
   return Effect.tryPromise({
     try: async () => {
@@ -214,6 +254,93 @@ function fetchExternalPrice(
   )
 }
 
+/**
+ * Batched CoinGecko fetch: the simple/token_price endpoint accepts a
+ * comma-separated `contract_addresses` list, so N tokens cost 1 HTTP call
+ * instead of N. Returns lowercased-address → USD price for tokens with a
+ * valid (> 0) price; tokens absent from the response stay unresolved.
+ */
+function fetchBatchFromCoinGecko(
+  tokenAddresses: readonly string[],
+  chainId: number,
+): Effect.Effect<Map<string, number>, PriceFetchError> {
+  const first = tokenAddresses[0] ?? ""
+  return Effect.tryPromise({
+    try: async () => {
+      const platform = COINGECKO_PLATFORMS[chainId]
+      if (!platform) throw new Error(`CoinGecko does not support chain ${chainId}`)
+      const list = tokenAddresses.map((a) => a.toLowerCase()).join(",")
+      const url = `https://api.coingecko.com/api/v3/simple/token_price/${platform}?contract_addresses=${list}&vs_currencies=usd&include_24hr_change=false`
+      const res = await fetch(url, {
+        headers: { Accept: "application/json" },
+        signal: AbortSignal.timeout(10_000),
+      })
+      if (!res.ok) throw new Error(`CoinGecko HTTP ${res.status}`)
+      const data = (await res.json()) as Record<string, { usd?: number }>
+      const out = new Map<string, number>()
+      for (const [addr, entry] of Object.entries(data)) {
+        const price = entry?.usd
+        if (price !== undefined && price !== null && price > 0) out.set(addr.toLowerCase(), price)
+      }
+      return out
+    },
+    catch: (e) => {
+      const cause = `CoinGecko fetch failed: ${e instanceof Error ? e.message : String(e)}`
+      return new PriceFetchError({ tokenAddress: first, cause, message: cause })
+    },
+  })
+}
+
+/**
+ * External fetch for a batch: one CoinGecko batch call, then per-token
+ * DexScreener only for tokens CoinGecko did not price (mirrors the
+ * single-token CoinGecko→DexScreener fallback). Persists hits to D1+KV.
+ * Resolves to the subset it could price; callers fail if any token remains.
+ */
+function fetchExternalPricesBatch(
+  kv: KVNamespace,
+  db: D1Database,
+  tokenAddresses: readonly string[],
+  chainId: number,
+): Effect.Effect<Map<string, PriceData>> {
+  return Effect.gen(function* () {
+    const resolved = new Map<string, PriceData>()
+    const byLower = new Map(tokenAddresses.map((a) => [a.toLowerCase(), a]))
+
+    const cg = yield* fetchBatchFromCoinGecko(tokenAddresses, chainId).pipe(
+      Effect.catch(() => Effect.succeed(new Map<string, number>())),
+    )
+    const fetchedAt = Date.now()
+    for (const [lower, priceUsd] of cg) {
+      const addr = byLower.get(lower)
+      if (addr) resolved.set(addr, { tokenAddress: addr, priceUsd, source: "coingecko", updatedAt: fetchedAt })
+    }
+
+    const remaining = tokenAddresses.filter((a) => !resolved.has(a))
+    if (remaining.length > 0) {
+      const dexResults = yield* Effect.forEach(
+        remaining,
+        (addr) => Effect.result(fetchFromDexScreener(addr, chainId)),
+        {
+          concurrency: 10,
+        },
+      )
+      remaining.forEach((addr, i) => {
+        const r = dexResults[i]
+        if (r && r._tag === "Success") resolved.set(addr, r.success)
+      })
+    }
+
+    const fresh = [...resolved.values()]
+    yield* Effect.forEach(fresh, (data) => writeD1Price(db, data, chainId), { concurrency: 25, discard: true })
+    yield* Effect.forEach(fresh, (data) => writeKvPrice(kv, data, `${chainId}:${data.tokenAddress}`), {
+      concurrency: 25,
+      discard: true,
+    })
+    return resolved
+  })
+}
+
 // --- Live implementation ---
 
 const makePriceService = (deps: PriceServiceDeps): PriceService => {
@@ -239,38 +366,61 @@ const makePriceService = (deps: PriceServiceDeps): PriceService => {
       }),
 
     getPrices: (tokenAddresses: string[], chainId: number): Effect.Effect<PriceData[], PriceFetchError> =>
-      Effect.forEach(tokenAddresses, (addr) => fetchPriceWithFallback(kv, db, addr, chainId), {
-        concurrency: 10,
+      Effect.gen(function* () {
+        if (tokenAddresses.length === 0) return []
+        // Dedupe for the lookups; output still preserves input order and duplicates.
+        const unique = [...new Set(tokenAddresses)]
+        const resolved = new Map<string, PriceData>()
+
+        // 1. KV (parallel — KV has no multi-get) for every unique token.
+        const kvHits = yield* Effect.forEach(unique, (addr) => readKvPrice(kv, `${chainId}:${addr}`), {
+          concurrency: 25,
+        })
+        unique.forEach((addr, i) => {
+          const hit = kvHits[i]
+          if (hit && Option.isSome(hit)) resolved.set(addr, hit.value)
+        })
+
+        // 2. One batched D1 query for all KV misses (was: one point lookup per token).
+        let missing = unique.filter((a) => !resolved.has(a))
+        if (missing.length > 0) {
+          const d1Hits = yield* readD1PricesBatch(db, missing, chainId)
+          for (const [addr, data] of d1Hits) resolved.set(addr, data)
+          // Backfill KV for the D1 hits.
+          yield* Effect.forEach(
+            [...d1Hits.values()],
+            (data) => writeKvPrice(kv, data, `${chainId}:${data.tokenAddress}`),
+            {
+              concurrency: 25,
+              discard: true,
+            },
+          )
+          missing = unique.filter((a) => !resolved.has(a))
+        }
+
+        // 3. External: one batched CoinGecko call (+ DexScreener leftovers).
+        if (missing.length > 0) {
+          const external = yield* fetchExternalPricesBatch(kv, db, missing, chainId)
+          for (const [addr, data] of external) resolved.set(addr, data)
+          const unresolved = unique.find((a) => !resolved.has(a))
+          if (unresolved !== undefined) {
+            return yield* Effect.fail(
+              new PriceFetchError({
+                tokenAddress: unresolved,
+                cause: `No price available for ${unresolved} on chain ${chainId}`,
+                message: `No price available for ${unresolved} on chain ${chainId}`,
+              }),
+            )
+          }
+        }
+
+        return tokenAddresses.map((addr) => resolved.get(addr) as PriceData)
       }),
 
     refreshPrice: (tokenAddress: string, chainId: number): Effect.Effect<PriceData, PriceFetchError> =>
       // Bypass all caches — force fresh fetch
       fetchExternalPrice(kv, db, tokenAddress, chainId),
   }
-}
-
-/**
- * Single-token fetch that tries KV → D1 → external, used by getPrices.
- * Identical logic to getPrice but extracted to avoid circular refs.
- */
-function fetchPriceWithFallback(
-  kv: KVNamespace,
-  db: D1Database,
-  tokenAddress: string,
-  chainId: number,
-): Effect.Effect<PriceData, PriceFetchError> {
-  return Effect.gen(function* () {
-    const kvHit = yield* readKvPrice(kv, `${chainId}:${tokenAddress}`)
-    if (Option.isSome(kvHit)) return kvHit.value
-
-    const d1Hit = yield* readD1Price(db, tokenAddress, chainId)
-    if (Option.isSome(d1Hit)) {
-      yield* writeKvPrice(kv, d1Hit.value, `${chainId}:${tokenAddress}`)
-      return d1Hit.value
-    }
-
-    return yield* fetchExternalPrice(kv, db, tokenAddress, chainId)
-  })
 }
 
 // --- Live layer ---
