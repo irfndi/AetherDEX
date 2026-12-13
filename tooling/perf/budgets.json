@@ -1,0 +1,9 @@
+{
+  "quote_no_ticks_fee3000": 450,
+  "quote_cross1_4ticks_fee0": 400,
+  "quote_wide_256ticks": 300,
+  "quote_wide_1024ticks": 2100,
+  "token_validate_10000": 5500,
+  "token_validate_mixed_chains_10000": 1600,
+  "reducer_10k_events_100_positions": 160
+}
