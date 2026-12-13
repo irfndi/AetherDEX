@@ -2,7 +2,7 @@
 // BR: measure dist/ sizes (raw / gzip / brotli) per file, plus the initial
 // payload implied by dist/index.html (entry script + modulepreloads + css).
 // Usage: node scripts/measure-bundle.mjs [distDir]
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs"
+import { existsSync, readdirSync, readFileSync } from "node:fs"
 import { join, relative } from "node:path"
 import { brotliCompressSync, gzipSync } from "node:zlib"
 
@@ -78,4 +78,4 @@ for (const [k, v] of Object.entries(totals))
 console.log(`jsChunks=${jsFiles.length}`)
 console.log(`initial (index.html refs): ${initialFiles.join(", ") || "(none)"}`)
 console.log(`initial: raw=${fmt(initial.raw)} gzip=${fmt(initial.gzip)} brotli=${fmt(initial.brotli)}`)
-console.log("JSON " + JSON.stringify({ totals, initial, initialFiles, files }))
+console.log(`JSON ${JSON.stringify({ totals, initial, initialFiles, files })}`)

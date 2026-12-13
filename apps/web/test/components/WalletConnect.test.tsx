@@ -70,15 +70,30 @@ describe("WalletConnect", () => {
     renderConnected()
 
     expect(screen.getByText("0xabc")).toBeDefined()
-    expect(screen.getByText("Ethereum")).toBeDefined()
+    expect(screen.getAllByText("Ethereum").length).toBeGreaterThan(0)
     expect(screen.getByText("Polygon")).toBeDefined()
+  })
+
+  it("shows the chain name in the badge instead of the raw chain id", () => {
+    renderConnected()
+
+    expect(screen.queryByText("1")).toBeNull()
+    expect(screen.getAllByText("Ethereum").length).toBeGreaterThan(0)
+  })
+
+  it("disables chain switch and disconnect actions while an action is pending", () => {
+    vi.mocked(useSwitchChain).mockReturnValue({ mutate: switchChain, error: null, isPending: true } as never)
+    renderConnected()
+
+    expect(screen.getByText("Polygon").closest("button")?.disabled).toBe(true)
+    expect(screen.getByText("Disconnect").closest("button")?.disabled).toBe(true)
   })
 
   it("switches only to non-active chains", async () => {
     const user = userEvent.setup()
     renderConnected()
 
-    const active = screen.getByText("Ethereum")
+    const active = screen.getByRole("button", { name: "Ethereum" })
     expect(active.closest("button")?.disabled).toBe(true)
     await user.click(active)
     expect(switchChain).not.toHaveBeenCalled()

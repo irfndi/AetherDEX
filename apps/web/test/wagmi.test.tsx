@@ -34,4 +34,24 @@ describe("app entry wiring", () => {
     expect(queryClient.getDefaultOptions().queries?.staleTime).toBe(60_000)
     expect(queryClient.getDefaultOptions().queries?.refetchOnWindowFocus).toBe(false)
   })
+
+  it("never auto-retries wallet mutations and stops query retries that cannot succeed", () => {
+    const defaults = queryClient.getDefaultOptions()
+    // A retried mutation can double-submit a signed transaction.
+    expect(defaults.mutations?.retry).toBe(false)
+
+    const retry = defaults.queries?.retry
+    expect(typeof retry).toBe("function")
+    if (typeof retry !== "function") throw new Error("expected a retry predicate")
+
+    expect(retry(0, new Error("HTTP 503"))).toBe(true)
+    expect(retry(2, new Error("HTTP 503"))).toBe(false)
+    expect(retry(0, new Error("HTTP 404"))).toBe(false)
+    expect(retry(0, new Error("HTTP 400"))).toBe(false)
+    expect(retry(0, new Error("HTTP 429"))).toBe(true)
+
+    const abort = new Error("The operation was aborted.")
+    abort.name = "AbortError"
+    expect(retry(0, abort)).toBe(false)
+  })
 })

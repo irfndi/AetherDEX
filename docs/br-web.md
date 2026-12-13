@@ -115,3 +115,20 @@ except AppKit's Phosphor set, which disappeared with AppKit.
 - `bun run lint` (Biome) — clean
 - `VITE_REOWN_PROJECT_ID=test-project-id VITE_API_URL=https://api.example.test/v1 bun run build` — pass
 - `node scripts/measure-bundle.mjs` — totals above
+
+### Integration rebase note (post-#338 deps)
+
+Rebased onto `origin/main` after #338 (AppKit v2, framer-motion 15,
+vitest 5, Effect held at beta.100) and stacked on #336: the web dep
+removals (`@reown/appkit`, `@reown/appkit-adapter-wagmi`, `framer-motion`,
+`effect`) were redone on the post-#338 manifests via `bun install`
+(lockfile regenerated, not hand-merged). #336's cookie-storage removal,
+cookie-migration `initialState`, query-client defaults, abort-identity
+fetch errors, and SIWE hydration guards survive on top of the plain
+wagmi `createConfig`.
+
+Re-measured 2026-12-13 (`VITE_REOWN_PROJECT_ID=test-project-id
+VITE_API_URL=https://api.example.test/v1 bun run build`, then
+`node scripts/measure-bundle.mjs dist`): initial (index.html refs)
+raw=620.4 KiB, gzip=179.0 KiB, brotli=151.7 KiB; all assets gzip=266.6 KiB.
+Essentially unchanged from the pre-rebase 178 KiB initial gzip.

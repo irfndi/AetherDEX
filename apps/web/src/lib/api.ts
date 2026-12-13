@@ -11,6 +11,17 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null
 }
 
+/**
+ * Abort errors keep their identity: TanStack Query treats a rejected
+ * AbortError from a cancelled queryFn as cancellation, not a failure to
+ * surface (and retry). Everything else is wrapped with the call-site label.
+ */
+function fetchError(label: string, cause: unknown): Error | DOMException {
+  if (cause instanceof DOMException && cause.name === "AbortError") return cause
+  if (cause instanceof Error && cause.name === "AbortError") return cause
+  return new Error(`${label}: ${String(cause)}`)
+}
+
 function isInt(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value)
 }
@@ -79,7 +90,7 @@ async function fetchJson(url: string, signal: AbortSignal | undefined, label: st
   try {
     res = await fetch(url, { signal: signal ?? null })
   } catch (e) {
-    throw new Error(`${label} fetch failed: ${String(e)}`)
+    throw fetchError(`${label} fetch failed`, e)
   }
   if (!res.ok) {
     throw new Error(`${label} fetch failed: HTTP ${res.status}`)
@@ -87,7 +98,7 @@ async function fetchJson(url: string, signal: AbortSignal | undefined, label: st
   try {
     return await res.json()
   } catch (e) {
-    throw new Error(`${label} parse failed: ${String(e)}`)
+    throw fetchError(`${label} parse failed`, e)
   }
 }
 
@@ -138,7 +149,7 @@ export async function fetchTokenByAddress(address: string, signal?: AbortSignal)
   try {
     res = await fetch(`${API_URL}/tokens/${address}`, { signal: signal ?? null })
   } catch (e) {
-    throw new Error(`Token fetch failed: ${String(e)}`)
+    throw fetchError("Token fetch failed", e)
   }
   if (res.status === 404) {
     return null

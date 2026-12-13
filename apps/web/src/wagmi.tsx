@@ -1,5 +1,5 @@
 import type { ReactNode } from "react"
-import { cookieStorage, createConfig, createStorage, http, WagmiProvider } from "wagmi"
+import { cookieToInitialState, createConfig, http, WagmiProvider } from "wagmi"
 import { base, baseSepolia, mainnet, sepolia } from "wagmi/chains"
 import { injected, walletConnect } from "wagmi/connectors"
 
@@ -9,6 +9,11 @@ import { injected, walletConnect } from "wagmi/connectors"
 // wagmi's own injected (EIP-6963 discovery finds MetaMask/Rabby/etc.) plus
 // the WalletConnect connector when a project id is configured. The header
 // WalletConnect menu drives `useConnect` directly. See docs/br-web.md.
+//
+// No storage override: this is a Vite SPA (ssr: false), so wagmi's default
+// localStorage storage applies. Cookie storage is wagmi's SSR mechanism and
+// its unencoded cookie value can be truncated or split on special chars
+// (wallet/query audit #336).
 let cachedConfig: ReturnType<typeof buildConfig> | undefined
 
 function buildConfig() {
@@ -22,8 +27,6 @@ function buildConfig() {
       [baseSepolia.id]: http(),
     },
     connectors: projectId ? [injected(), walletConnect({ projectId, showQrModal: true })] : [injected()],
-    storage: createStorage({ storage: cookieStorage }),
-    ssr: false,
   })
 }
 
@@ -33,5 +36,14 @@ function getWagmiConfig() {
 }
 
 export function WagmiProviders({ children }: { children: ReactNode }) {
-  return <WagmiProvider config={getWagmiConfig()}>{children}</WagmiProvider>
+  const config = getWagmiConfig()
+  // One-time migration (#336): restore any connection persisted by the
+  // previous cookie-storage setup so existing users stay connected after
+  // the switch to localStorage.
+  const initialState = typeof document !== "undefined" ? cookieToInitialState(config, document.cookie) : undefined
+  return (
+    <WagmiProvider config={config} initialState={initialState}>
+      {children}
+    </WagmiProvider>
+  )
 }

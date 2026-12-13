@@ -78,12 +78,14 @@ export function WalletConnect() {
   }
 
   const actionError = switchError ?? disconnectError
+  const actionPending = isSwitching || isDisconnecting
+  const currentChainName = chains.find((chain) => chain.id === chainId)?.name ?? `Chain ${chainId}`
 
   return (
     <div className="dropdown dropdown-end">
       <button type="button" tabIndex={0} className="btn btn-ghost btn-sm gap-2">
-        {ensName ?? <Address address={address ?? ""} />}
-        <span className="badge badge-primary badge-sm">{chainId}</span>
+        {ensName ?? (address ? <Address address={address} /> : "Reconnecting…")}
+        <span className="badge badge-primary badge-sm">{currentChainName}</span>
       </button>
       <ul className="dropdown-content menu bg-base-200 rounded-box z-10 w-52 p-2 shadow">
         <li className="menu-title">Switch Network</li>
@@ -91,7 +93,7 @@ export function WalletConnect() {
           <li key={chain.id}>
             <button
               type="button"
-              disabled={chainId === chain.id}
+              disabled={actionPending || chainId === chain.id}
               onClick={() => {
                 if (chainId !== chain.id) switchChain({ chainId: chain.id })
               }}
@@ -114,7 +116,7 @@ export function WalletConnect() {
         ) : null}
         <div className="divider my-1" />
         <li>
-          <button type="button" onClick={() => disconnect()} className="text-error">
+          <button type="button" disabled={actionPending} onClick={() => disconnect()} className="text-error">
             Disconnect
           </button>
         </li>
