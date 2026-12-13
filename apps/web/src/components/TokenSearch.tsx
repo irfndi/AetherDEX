@@ -1,5 +1,4 @@
 import type { Token as DefaultListToken } from "@aetherdex/shared"
-import { Effect } from "effect"
 import { Fragment, memo, useCallback, useEffect, useRef, useState } from "react"
 import { isValidAddress, shortenAddress } from "../lib/address"
 import { fetchTokenByAddress, fetchTokens } from "../lib/api"
@@ -67,7 +66,7 @@ function loadDefaultTokens(): Promise<Token[]> {
   if (!defaultTokensPromise) {
     defaultTokensPromise = (async (): Promise<Token[]> => {
       try {
-        const res = await Effect.runPromise(fetchTokens({ limit: DEFAULT_LIST_LIMIT }))
+        const res = await fetchTokens({ limit: DEFAULT_LIST_LIMIT })
         return res.tokens.map(toToken)
       } catch (error) {
         defaultTokensPromise = null
@@ -183,12 +182,12 @@ export function TokenSearch({ onSelect, selectedToken, placeholder = "Search tok
     setIsSearching(true)
     try {
       if (isValidAddress(q)) {
-        const found = await Effect.runPromise(fetchTokenByAddress(q))
+        const found = await fetchTokenByAddress(q)
         if (seq !== searchSeqRef.current) return
         setResults(found ? [toToken(found)] : [])
         return
       }
-      const res = await Effect.runPromise(fetchTokens({ query: q, limit: 50 }))
+      const res = await fetchTokens({ query: q, limit: 50 })
       if (seq !== searchSeqRef.current) return
       setResults(res.tokens.map(toToken))
     } catch {

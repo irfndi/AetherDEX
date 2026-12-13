@@ -1,4 +1,3 @@
-import { useAppKit } from "@reown/appkit/react"
 import { createFileRoute } from "@tanstack/react-router"
 import { type FormEvent, useEffect, useMemo, useState } from "react"
 import { useAccount } from "wagmi"
@@ -7,6 +6,7 @@ import { PositionValue } from "../components/positions/PositionValue"
 import { Card, CardBody, CardTitle } from "../components/ui/Card"
 import { Input } from "../components/ui/Input"
 import { PageHeader } from "../components/ui/PageHeader"
+import { requestWalletConnect } from "../components/WalletConnect"
 import { API_URL, isRecord } from "../lib/api"
 import { PROTOCOL_FEE_PERCENT_LABEL } from "../lib/protocol-fee"
 import {
@@ -77,7 +77,6 @@ export function selectIndexedPosition(
 }
 
 function PositionsPage() {
-  const { open } = useAppKit()
   const { address, isConnected } = useAccount()
   const [positions, setPositions] = useState<IndexedPosition[]>([])
   const [isPending, setIsPending] = useState(false)
@@ -163,7 +162,7 @@ function PositionsPage() {
             <span className="badge badge-primary badge-outline">Wallet required</span>
             <CardTitle className="mt-3">Connect your wallet</CardTitle>
             <p className="max-w-md text-base-content/60">Your indexed positions will appear here after connection.</p>
-            <button type="button" className="btn btn-primary mt-2" onClick={() => open()}>
+            <button type="button" className="btn btn-primary mt-2" onClick={() => requestWalletConnect()}>
               Connect wallet
             </button>
           </CardBody>
