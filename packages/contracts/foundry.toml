@@ -11,6 +11,11 @@ ffi = true
 fs_permissions = [{ access = "read", path = "./" }]
 gas_reports = ["AetherRouter", "AetherFactory", "AetherHook"]
 auto_detect_solc = true
+# Canonical vendored deps only: remappings.txt declares every alias in use.
+# Auto-detection would also export vendored libs' own (nested) remappings —
+# e.g. ds-test/ into v4-core's nested forge-std, solmate/ into its nested
+# copy, @ensdomains/ + hardhat/ into nonexistent node_modules dirs.
+auto_detect_remappings = false
 revert_strings = "strip"
 
 [rpc_endpoints]
