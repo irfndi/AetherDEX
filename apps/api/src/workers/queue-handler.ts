@@ -45,6 +45,8 @@ const COINGECKO_PLATFORMS: Readonly<Record<number, string>> = {
 // processed in bounded batches so one slow upstream can't serialize the queue.
 const PRICE_FETCH_TIMEOUT_MS = 10_000
 const PRICE_REFRESH_CONCURRENCY = 10
+/** Addresses per batched CoinGecko token_price request (comma-joined). */
+const PRICE_BATCH_SIZE = 50
 
 const AETHER_HOOK_ABI = [
   {
@@ -671,20 +673,26 @@ async function handlePriceRefresh(
   msg: PriceRefreshMessage,
   env: { CACHE: KVNamespace; WEBSOCKET_HUB: DurableObjectNamespace; CHAIN_ID: string },
 ): Promise<void> {
-  console.log(`Refreshing prices for ${msg.tokens.length} tokens`)
+  // Dedupe first: a duplicated address previously cost a fetch + KV put +
+  // hub broadcast per occurrence.
+  const tokens = [...new Set(msg.tokens)]
+  console.log(`Refreshing prices for ${tokens.length} tokens`)
 
   const hub = env.WEBSOCKET_HUB.get(env.WEBSOCKET_HUB.idFromName("price-hub"))
 
-  // Process tokens in bounded batches: each fetch has its own timeout, and
-  // concurrency is capped so a long queue message can't pile up unbounded
-  // in-flight HTTP requests. Per-token failures never abort the batch.
-  for (let i = 0; i < msg.tokens.length; i += PRICE_REFRESH_CONCURRENCY) {
-    const batch = msg.tokens.slice(i, i + PRICE_REFRESH_CONCURRENCY)
+  // One batched upstream request per PRICE_BATCH_SIZE tokens instead of one
+  // HTTP call per token; per-token fallback inside fetchTokenPrices keeps
+  // failure isolation.
+  const prices = await fetchTokenPrices(tokens, env.CHAIN_ID)
+
+  // Process tokens in bounded batches so KV/hub fan-out can't pile up
+  // unbounded in-flight requests. Per-token failures never abort the batch.
+  for (let i = 0; i < tokens.length; i += PRICE_REFRESH_CONCURRENCY) {
+    const batch = tokens.slice(i, i + PRICE_REFRESH_CONCURRENCY)
     await Promise.all(
       batch.map(async (token) => {
         try {
-          // Fetch from external price feed
-          const priceUsd = await fetchTokenPrice(token, env.CHAIN_ID)
+          const priceUsd = prices.get(token) ?? 0
           const updatedAt = Date.now()
 
           // Store in KV with 60s TTL. Chain-scoped key (price:${chainId}:${token})
@@ -699,8 +707,8 @@ async function handlePriceRefresh(
           // Publish the refresh to the WebSocket hub so connected clients (PriceTicker)
           // actually receive live updates — without this the /ws/prices route is only a
           // handshake and subscribers never get a price. Only broadcast VALID prices:
-          // fetchTokenPrice returns 0 on lookup failure, and replacing a ticker's last
-          // good value with $0 would be worse than no update at all.
+          // a failed lookup yields no entry (priceUsd 0), and replacing a ticker's
+          // last good value with $0 would be worse than no update at all.
           if (priceUsd > 0) {
             await hub.fetch(
               new Request("http://price-hub/price", {
@@ -790,6 +798,53 @@ async function handleTradeArchive(msg: TradeArchiveMessage, env: { DB: D1Databas
   })
 
   console.log(`Archived ${result.results.length} trades to ${key}`)
+}
+
+/**
+ * Batched price lookup: one CoinGecko request per PRICE_BATCH_SIZE addresses
+ * (comma-joined `contract_addresses`) instead of one HTTP call per token.
+ * Returns only tokens with a valid positive price; unknown chains fail closed
+ * (empty map) exactly like fetchTokenPrice. A failed batch request falls back
+ * to per-token fetches for that chunk so one bad address can't lose the rest.
+ */
+export async function fetchTokenPrices(
+  tokenAddresses: readonly string[],
+  chainId: string,
+  timeoutMs: number = PRICE_FETCH_TIMEOUT_MS,
+): Promise<ReadonlyMap<string, number>> {
+  const prices = new Map<string, number>()
+  const platform = COINGECKO_PLATFORMS[Number(chainId)]
+  if (platform === undefined) {
+    console.error(`CoinGecko has no platform for chain ${chainId} (${tokenAddresses.length} tokens)`)
+    return prices
+  }
+  const unique = [...new Set(tokenAddresses)]
+  for (let i = 0; i < unique.length; i += PRICE_BATCH_SIZE) {
+    const chunk = unique.slice(i, i + PRICE_BATCH_SIZE)
+    try {
+      const res = await fetch(
+        `https://api.coingecko.com/api/v3/simple/token_price/${platform}?contract_addresses=${chunk.join(",")}&vs_currencies=usd`,
+        { signal: AbortSignal.timeout(timeoutMs) },
+      )
+      if (!res.ok) throw new Error(`CoinGecko returned ${res.status}`)
+      const data = (await res.json()) as Record<string, { usd?: number }>
+      for (const token of chunk) {
+        const price = data[token.toLowerCase()]?.usd
+        if (typeof price === "number" && price > 0) prices.set(token, price)
+      }
+    } catch (err) {
+      console.error(`fetchTokenPrices batch failed for ${chunk.length} tokens, falling back per-token:`, err)
+      for (let j = 0; j < chunk.length; j += PRICE_REFRESH_CONCURRENCY) {
+        await Promise.all(
+          chunk.slice(j, j + PRICE_REFRESH_CONCURRENCY).map(async (token) => {
+            const price = await fetchTokenPrice(token, chainId, timeoutMs)
+            if (price > 0) prices.set(token, price)
+          }),
+        )
+      }
+    }
+  }
+  return prices
 }
 
 export async function fetchTokenPrice(
