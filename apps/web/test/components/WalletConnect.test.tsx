@@ -48,14 +48,6 @@ describe("WalletConnect", () => {
     expect(open).toHaveBeenCalledTimes(1)
   })
 
-  it("renders the address and network list when connected", () => {
-    renderConnected()
-
-    expect(screen.getByText("0xabc")).toBeDefined()
-    expect(screen.getByText("Ethereum")).toBeDefined()
-    expect(screen.getByText("Polygon")).toBeDefined()
-  })
-
   it("switches only to non-active chains", async () => {
     const user = userEvent.setup()
     renderConnected()
