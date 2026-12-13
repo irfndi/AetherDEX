@@ -77,22 +77,31 @@ export class KVCacheService extends Context.Service<KVCacheService>()("@aetherde
       }),
 
     /**
-     * Get multiple cached prices at once
+     * Get multiple cached prices at once. Fetches run concurrently (KV gets
+     * are independent round trips; sequential awaiting made a 100-token
+     * read cost 100x one get's latency) and duplicate addresses are fetched
+     * once.
      */
     getPrices: (kv: KVNamespace, tokenAddresses: string[]) =>
       Effect.gen(function* () {
+        const unique = [...new Set(tokenAddresses)]
+        const entries = yield* Effect.forEach(
+          unique,
+          (addr) =>
+            Effect.gen(function* () {
+              const raw = yield* Effect.tryPromise({
+                try: () => kv.get(`${KEY_PREFIXES.price}${addr}`),
+                catch: (e) => new Error(`KV get price failed: ${String(e)}`),
+              })
+              if (!raw) return null
+              const parsed = parseEntry<PriceEntry>(raw)
+              return Option.isSome(parsed) ? ([addr, parsed.value] as const) : null
+            }),
+          { concurrency: "unbounded" },
+        )
         const result: Record<string, PriceEntry> = {}
-        for (const addr of tokenAddresses) {
-          const raw = yield* Effect.tryPromise({
-            try: () => kv.get(`${KEY_PREFIXES.price}${addr}`),
-            catch: (e) => new Error(`KV get price failed: ${String(e)}`),
-          })
-          if (raw) {
-            const parsed = parseEntry<PriceEntry>(raw)
-            if (Option.isSome(parsed)) {
-              result[addr] = parsed.value
-            }
-          }
+        for (const entry of entries) {
+          if (entry) result[entry[0]] = entry[1]
         }
         return result
       }),

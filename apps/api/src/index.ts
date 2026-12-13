@@ -10,6 +10,7 @@ import { cors } from "hono/cors"
 import { logger } from "hono/logger"
 import { type AuthVariables, authMiddleware } from "./auth/middleware"
 import { auth } from "./auth/routes"
+import { pruneStalePriceCache } from "./db/prune"
 import { AtomicCounterDO, OrderBookDO, SiweNonceDO, VolumeAlertHubDO, WebSocketHubDO } from "./durable-objects"
 import { liquidity } from "./routes/liquidity"
 import { pools } from "./routes/pools"
@@ -139,9 +140,8 @@ app.use("*", async (c, next) => {
 
 // Health check with deep dependency probes
 app.get("/health", async (c) => {
-  const d1 = await checkD1(c.env.DB)
-  const kv = await checkKV(c.env.CACHE)
-  const r2 = await checkR2(c.env.STORAGE)
+  // Independent probes: run concurrently so health latency is max(), not sum().
+  const [d1, kv, r2] = await Promise.all([checkD1(c.env.DB), checkKV(c.env.CACHE), checkR2(c.env.STORAGE)])
   const checks = { d1, kv, r2 }
   const allHealthy = Object.values(checks).every((check) => check.healthy)
   return c.json(
@@ -297,6 +297,15 @@ const worker = {
 
   async scheduled(event: ScheduledEvent, env: Bindings, ctx: ExecutionContext) {
     await handleScheduled(event, env, ctx)
+    // Storage hygiene: price_cache rows past the read freshness window are
+    // never served again; prune them in bounded batches (db/prune.ts).
+    ctx.waitUntil(
+      pruneStalePriceCache(env.DB)
+        .then((deleted) => {
+          if (deleted > 0) console.log(`[Prune] deleted ${deleted} stale price_cache row(s)`)
+        })
+        .catch((err) => console.error("Cron price-cache prune error:", err)),
+    )
   },
 }
 

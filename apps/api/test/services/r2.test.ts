@@ -1,11 +1,13 @@
 /**
- * R2 archive append — concurrent appends to the same monthly key must be
- * serialized so neither batch is lost in a read-modify-write race.
+ * R2 archive appends — immutable batch objects: concurrent appends must
+ * never lose a batch (unique keys, no read-modify-write), reads merge the
+ * legacy monthly snapshot with batches in upload order, and a snapshot
+ * write supersedes (deletes) prior batches.
  */
 
 import { Effect } from "effect"
 import { describe, expect, it } from "vitest"
-import { gunzip, R2StorageService, type TradeRecord } from "../../src/services/r2"
+import { gzip, R2StorageService, type TradeRecord } from "../../src/services/r2"
 
 const trade = (txHash: string): TradeRecord => ({
   txHash,
@@ -24,6 +26,7 @@ const trade = (txHash: string): TradeRecord => ({
 
 class FakeBucket {
   readonly store = new Map<string, Uint8Array>()
+  readonly uploaded = new Map<string, Date>()
   readonly events: string[] = []
 
   async get(key: string) {
@@ -38,15 +41,31 @@ class FakeBucket {
   async put(key: string, value: Uint8Array) {
     this.events.push(`put:${key}`)
     this.store.set(key, value)
-    return { key, size: value.byteLength, uploaded: new Date() }
+    // Strictly increasing upload times so read ordering is deterministic.
+    const now = new Date(Date.now() + this.uploaded.size)
+    this.uploaded.set(key, now)
+    return { key, size: value.byteLength, uploaded: now }
   }
 
-  async list() {
-    return { objects: [] }
+  async list(opts?: { prefix?: string; limit?: number; cursor?: string }) {
+    const prefix = opts?.prefix ?? ""
+    const objects = [...this.store.keys()]
+      .filter((k) => k.startsWith(prefix))
+      .sort()
+      .map((key) => ({
+        key,
+        size: this.store.get(key)?.byteLength ?? 0,
+        uploaded: this.uploaded.get(key) ?? new Date(0),
+      }))
+    return { objects, truncated: false, cursor: undefined }
   }
 
-  async delete(key: string) {
-    this.store.delete(key)
+  async delete(key: string | string[]) {
+    for (const k of Array.isArray(key) ? key : [key]) {
+      this.events.push(`delete:${k}`)
+      this.store.delete(k)
+      this.uploaded.delete(k)
+    }
   }
 }
 
@@ -60,15 +79,8 @@ const run = <A>(program: (svc: R2StorageService) => Effect.Effect<A, never>) =>
     }).pipe(Effect.provide(R2StorageService.layer)),
   )
 
-const readArchived = async (bucket: FakeBucket): Promise<string[]> => {
-  const raw = bucket.store.get("trades/2026/08/trades.jsonl.gz")
-  if (!raw) return []
-  const jsonl = await gunzip(raw)
-  return jsonl
-    .split("\n")
-    .filter((line) => line.trim().length > 0)
-    .map((line) => (JSON.parse(line) as TradeRecord).txHash)
-}
+const readArchived = async (bucket: FakeBucket): Promise<string[]> =>
+  (await run((svc) => svc.readMonthlyArchive(bucket as unknown as R2Bucket, period))).map((t) => t.txHash)
 
 describe("R2StorageService.appendToArchive", () => {
   it("preserves both batches when two sequential appends target the same period", async () => {
@@ -79,10 +91,15 @@ describe("R2StorageService.appendToArchive", () => {
         svc.appendToArchive(bucket as unknown as R2Bucket, period, [trade("0xbb")]),
       ]),
     )
+    const appendEvents = [...bucket.events]
     expect(await readArchived(bucket)).toEqual(["0xaa", "0xbb"])
+    // One immutable batch object per append; appends never read the month.
+    expect(appendEvents.filter((e) => e.startsWith("put:"))).toHaveLength(2)
+    expect(appendEvents.filter((e) => e.startsWith("get:"))).toHaveLength(0)
+    expect([...bucket.store.keys()].every((k) => k.startsWith("trades/2026/08/batches/"))).toBe(true)
   })
 
-  it("serializes concurrent appends per key (no lost batch in the read-modify-write race)", async () => {
+  it("concurrent appends both survive (unique keys, no read-modify-write race)", async () => {
     const bucket = new FakeBucket()
     await run((svc) =>
       Effect.all(
@@ -93,15 +110,24 @@ describe("R2StorageService.appendToArchive", () => {
         { concurrency: "unbounded" },
       ),
     )
-    // Every batch survived — the second append read the first's write.
+    expect((await readArchived(bucket)).sort()).toEqual(["0xaa", "0xbb"])
+  })
+
+  it("merges a legacy monthly snapshot with later batch appends exactly once", async () => {
+    const bucket = new FakeBucket()
+    await run((svc) => svc.writeMonthlyArchive(bucket as unknown as R2Bucket, period, [trade("0xaa")]))
+    // Batch containing a duplicate of the snapshot record plus a new one —
+    // the exact-line dedupe on read must return the duplicate once.
+    const dupeBatch = await gzip(`${JSON.stringify(trade("0xaa"))}\n${JSON.stringify(trade("0xbb"))}\n`)
+    await bucket.put("trades/2026/08/batches/1-manual.jsonl.gz", dupeBatch)
     expect(await readArchived(bucket)).toEqual(["0xaa", "0xbb"])
-    // The fake observed strictly alternating get/put per key — the second
-    // append's read happened only after the first append's write landed.
-    expect(bucket.events).toEqual([
-      "get:trades/2026/08/trades.jsonl.gz",
-      "put:trades/2026/08/trades.jsonl.gz",
-      "get:trades/2026/08/trades.jsonl.gz",
-      "put:trades/2026/08/trades.jsonl.gz",
-    ])
+  })
+
+  it("writeMonthlyArchive supersedes prior batches (snapshot is authoritative)", async () => {
+    const bucket = new FakeBucket()
+    await run((svc) => svc.appendToArchive(bucket as unknown as R2Bucket, period, [trade("0xaa")]))
+    await run((svc) => svc.writeMonthlyArchive(bucket as unknown as R2Bucket, period, [trade("0xcc")]))
+    expect(await readArchived(bucket)).toEqual(["0xcc"])
+    expect([...bucket.store.keys()]).toEqual(["trades/2026/08/trades.jsonl.gz"])
   })
 })
