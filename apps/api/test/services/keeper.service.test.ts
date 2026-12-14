@@ -60,4 +60,22 @@ describe("KeeperService.tick", () => {
     expect("ordersTriggered" in result).toBe(false)
     expect("rebalancesQueued" in result).toBe(false)
   })
+
+  it("fails the volatility policy closed on an out-of-bounds TWAP window (#323)", async () => {
+    const layer = fakeSqlLayer(() => [])
+    const run = (windowSeconds: number) =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const svc = yield* KeeperService
+          return yield* svc.evaluateVolatility("0x00", windowSeconds)
+        }).pipe(Effect.provide(KeeperServiceLive.pipe(Layer.provide(layer)))),
+      )
+
+    const invalid = await run(7200)
+    expect(invalid.shouldExecute).toBe(false)
+    expect(invalid.reason).toContain("fail closed")
+
+    const valid = await run(300)
+    expect(valid.shouldExecute).toBe(true)
+  })
 })

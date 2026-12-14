@@ -7,6 +7,7 @@
 
 import { Context, Effect, Layer } from "effect"
 import { SqlClient } from "effect/unstable/sql"
+import { resolveTwapWindowSeconds } from "./keeper-twap"
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
@@ -185,6 +186,15 @@ const makeTpSlService = Effect.gen(function* () {
     Effect.gen(function* () {
       const now = Date.now()
       const chainId = input.chainId ?? 11155111
+
+      // #323: enforce the keeper TWAP window bound at write time too (the
+      // route validates, but this service is the D1 writer — an out-of-bounds
+      // window stored here would only fail closed later at evaluation).
+      if (resolveTwapWindowSeconds(input.twapWindow) === null) {
+        return yield* Effect.fail(
+          new OrderCreateError(`twapWindow must be an integer in [1, 3600] seconds, got ${String(input.twapWindow)}`),
+        )
+      }
 
       const rows = (yield* sql`
         INSERT INTO tp_sl_orders
