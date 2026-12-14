@@ -55,7 +55,7 @@ export function useSiweAuth() {
 
     try {
       // 1. Get nonce from server
-      const nonceRes = await fetch(`${API_URL}/auth/nonce`)
+      const nonceRes = await fetch(`${API_URL}/auth/nonce`, { method: "POST" })
       if (!nonceRes.ok) throw new Error("Failed to fetch nonce")
       const { nonce, issuedAt } = (await nonceRes.json()) as { nonce: string; issuedAt: string }
 
