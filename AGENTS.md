@@ -5,7 +5,7 @@
 
 ## Project Summary
 
-**AetherDEX** is a non-custodial **autonomous concentrated-liquidity platform** on Uniswap V4 (v3+v4 LP tooling: visual ranges, single-sided zaps, one-click rebalance, and **V4-native TP/SL** via the `AetherHook` oracle — *planned, gated on the Phase-0 TWAP read-path fix, G2.5*), **targeting the Cloudflare stack** (**pre-deployment** — deployment bindings are placeholders; the first deployment is validated on **Sepolia** in Phase 0). **Robinhood-Chain-first**, multi-chain (Ethereum + L2s). (Re-positioned from "lean spot DEX" on 2026-07-22 per the exploration plan — PR #301.)
+**AetherDEX** is a non-custodial **autonomous concentrated-liquidity platform** on Uniswap V4 (v3+v4 LP tooling: visual ranges, single-sided zaps, one-click rebalance, and **V4-native TP/SL** via the `AetherHook` oracle — *G2.5 contract substrate landed; keeper read path/staleness (#323) and exposure sizing (#324) remain*), **targeting the Cloudflare stack** (**pre-deployment** — deployment bindings are placeholders; the first deployment is validated on **Sepolia** in Phase 0). **Robinhood-Chain-first**, multi-chain (Ethereum + L2s). (Re-positioned from "lean spot DEX" on 2026-07-22 per the exploration plan — PR #301.)
 
 - **Frontend** (`apps/web/`): Vite + React 19 + TanStack Router + Wagmi + DaisyUI
 - **Backend** (`apps/api/`): Cloudflare Workers + Hono + Effect TS + D1/R2/KV/DO
@@ -16,13 +16,13 @@
 **AUTONOMOUS CONCENTRATED-LIQUIDITY PLATFORM (Alpine-style)** — the locked direction decided 2026-07-22 (supersedes "lean spot DEX"):
 
 - **Core:** Uniswap v3 + v4 LP automation — spot swap, visual range ("mountain") selection, **single-sided deposits (zap)**, **one-click rebalance** (close → collect → re-mint), pool creation, PnL & history, real-time charts, token search, wallet connect (SIWE), slippage/MEV protection.
-- **Differentiator:** **V4-native TP/SL + auto-recenter** — *planned (Phase 2)*. `AetherHook` already records a 1024-slot **observation buffer** (the substrate Alps.farm says v4 lacks), but its **read path is not yet a true oracle**: it samples per-swap *execution* prices, not pool-state ticks. It becomes keeper-safe only after the **Phase-0 G2.5 fix** (record the `PoolManager`/`StateView` spot tick/`sqrtPriceX96` and time-weight it — plan §9 G2.5). Until then, no TP/SL/auto-recenter logic relies on it.
+- **Differentiator:** **V4-native TP/SL + auto-recenter** — *planned (Phase 2)*. `AetherHook` records a 1024-slot **observation buffer** (the substrate Alps.farm says v4 lacks), and the **Phase-0 G2.5 contract substrate has landed**: it reads the terminal spot tick via `poolManager.getSlot0` (`packages/contracts/src/hook/AetherHook.sol:209`) and accumulates the time-weighted `tickCumulative` (`AetherHook.sol:369`), covered by the G2.5 suite in `packages/contracts/test/unit/AetherHookTwap.t.sol`. Remaining keeper work is off-chain — the read path + staleness policy (#323) and exposure sizing (#324); both issues stay open. Until those land, no TP/SL/auto-recenter logic relies on it.
 - **Custody:** **Non-custodial aggregator.** Users keep their position NFTs; we build/sign txs in-browser + run an off-chain keeper + index data. **No ERC4626 vault.**
 - **Automation:** **Off-chain keeper** on Cloudflare Workers (Cron + Queues). Principle: **mutable policy off-chain, immutable safety invariants on-chain** — strategy changes never need a redeploy.
 - **Chains:** **Robinhood Chain first** (beachhead), then Ethereum + L2s.
 - **Revenue:** flat **0.1% protocol fee → treasury multisig** — the *locked rate*; made **immutable on-chain** by removing the admin `setProtocolFee` setter and redeploying the contracts (a Phase-4 contract change — until then the deployed hook's fee is owner-adjustable). **No native token for now** (zero capital outlay; token deferred).
 - **Data:** PnL/history **D1-indexed, server-side via Workers.** The schema must be **chain-qualified** (composite keys carry `chain_id`) **before a second chain is indexed** — token addresses / deterministic V4 pool-ids / tx hashes collide across chains, so multi-chain ingest needs `chain_id` in keys + filters (or a DB per chain).
-- **API contract:** typed end-to-end via **`@effect/rpc`** (shared Schema; server via `@hono/effect`, client via TanStack-Query resolver).
+- **API contract:** typed end-to-end via **`@effect/rpc`** (shared Schema; server via the hand-rolled bridge in `apps/api/src/lib/effect-bridge.ts`, client via TanStack-Query resolver).
 - **Frontend:** full **TanStack Suite** (Router + Query via @effect/rpc + Form + Table + Virtual as needed), all at latest.
 
 **DROPPED** (do NOT re-introduce):
@@ -81,9 +81,9 @@
 - Hono 4 (HTTP routing) + **Effect TS v4 (beta-accepted)** — business logic, DI via `Layer`, typed errors (`Data.TaggedError`), structured concurrency
 - **Effect v4 rules**: single shared version across all `@effect/*` (`effect@4.x` + `@effect/sql-d1@4.x` + `@effect/vitest@4.x`, …); `@effect/platform`/`@effect/rpc` consolidated into core `effect`; `Effect.Service` → `Context.Service` with explicit `Layer.effect(this, this.make)`; `Effect.catchAll` → `Effect.catch`; Yieldables need `.asEffect()`; `sql` is an unstable module (`effect/unstable/sql`). Keep Effect v3 as a documented fallback until GA.
 - @effect/sql-d1 (D1 queries)
-- @hono/effect (Hono+Effect bridge) — **all HTTP routes go through Effect services** (no raw `c.env.DB.prepare()`)
-- **@effect/rpc** — typed end-to-end API contract (shared Schema; server handlers via `@hono/effect`, TanStack-Query client resolver)
-- SIWE (Sign-In with Ethereum) for auth
+- Hand-rolled Hono+Effect bridge in `apps/api/src/lib/effect-bridge.ts` (`runEffect` runs fully-provided Effect programs; the npm package `@hono/effect` does not exist — registry 404, see `effect-bridge.ts:4-8`) — **all HTTP routes go through Effect services** (no raw `c.env.DB.prepare()`)
+- **@effect/rpc** — typed end-to-end API contract (shared Schema; server handlers via `apps/api/src/lib/effect-bridge.ts`, TanStack-Query client resolver)
+- SIWE (Sign-In with Ethereum) for auth — unscoped `siwe@^3.0.0` is frozen at 3.0.0 (`apps/api/package.json`); scoped `@signinwithethereum/siwe` (ERC-1271 `verify`) is the upgrade path, tracked in `docs/lib-audit-api-hono-siwe.md` action 2
 - Viem + **@uniswap/v3-sdk / @uniswap/v4-sdk** for on-chain reads + correct CL tick math (quotes/zaps/rebalance)
 - **Off-chain keeper** (Cron + Queues) for TP/SL + auto-recenter — mutable policy off-chain
 - @cloudflare/vitest-pool-workers for tests
@@ -203,8 +203,8 @@ bun run contracts:deploy:sepolia
 - **Dependency automation = Renovate** (open-source, free; self-hosted via `renovatebot/github-action` + `renovate.json` grouping by lockfile). Replaces Dependabot for npm/bun + github-actions — Dependabot's per-app npm updates caused conflicting PR storms against the single root `bun.lock`.
 
 ### CI/CD
-- Workstream C (separate PR, after the toolchain migration) modernizes CI to be **green-gated** (no `continue-on-error` masks), with coverage thresholds enforced (70% backend / 70% frontend / 90% contracts) and `ci-status` as the required gate.
-- **Security hardening — target, delivered by Workstream C (a separate PR; not yet live on `main`):** Slither installed and gated on high/medium; an Echidna fuzz job; actions pinned to SHAs; least-privilege `permissions` per job; branch protection on `main` requiring `ci-status`. **Until Workstream C merges, these controls do not run in CI** (Slither is currently `command -v`-gated and never actually runs; there is no Echidna job; actions are tag-referenced).
+- CI is **green-gated on `main`** (Workstream C landed in #303, hardened in #330): `ci-status` in `.github/workflows/ci.yml` `needs` every gating job — including `actionlint` and `echidna` (`ci.yml:665`) — and fails closed: only `success`/`skipped` pass, `cancelled` fails (re-run, do not merge unverified; `ci.yml:691-693`). No failure masks: `continue-on-error: true` is banned by a grep gate in the `quality` job (`ci.yml:175-179`). Coverage thresholds are enforced (70% backend / 70% frontend / 90% contracts).
+- **Security hardening is live in CI:** Slither 0.11.6 runs in the `contracts` job gated on high/medium (`slither . --fail-medium`, `ci.yml:356-362`); the Echidna job is in `ci-status` and fails on a broken invariant when a harness exists under `packages/contracts/test/echidna/` (transparent skip — never a fake pass — when absent, `ci.yml:579-585`); third-party actions are SHA-pinned and jobs carry least-privilege `permissions`. Runbook: `docs/runbooks/ci-gates-and-hermetic-builds.md`.
 - E2E (Playwright) + Cloudflare Pages preview-deploy are wired into CI early; test types + coverage breadth expand across later phases.
 - Dependency automation via Renovate (see Dependencies above).
 
@@ -221,14 +221,14 @@ bun run contracts:deploy:sepolia
 - Type-safe error handling (`Effect.gen`, `catchTag`)
 - Dependency injection via `Layer`
 - Structured concurrency for background work
-- Plays well with Hono via `@hono/effect`
+- Plays well with Hono via the hand-rolled bridge in `apps/api/src/lib/effect-bridge.ts` (no `@hono/effect` package exists)
 - Workers-compatible patterns via `effect-cf`
 
 ### Why a non-custodial aggregator + off-chain keeper?
 - Users keep their Uniswap position NFTs; we never hold funds → smallest audit surface + strongest trust (matches Alps.farm's production model).
 - No ERC4626 share/NAV accounting, no custody risk, no vault math → far simpler than the custodial-vault approach.
 - **Mutable policy off-chain (Workers Cron/Queue), immutable safety invariants on-chain (contracts):** strategy changes iterate without a redeploy; fund-safety (owner-only proceeds, slippage caps, TWAP-guarded triggers) lives in audited, immutable contracts.
-- The `AetherHook` **TWAP oracle is the v4 differentiator**: it gives a keeper something safe to verify TP/SL/auto-recenter triggers against — exactly what Alps.farm says v4 lacks.
+- The `AetherHook` **TWAP oracle is the v4 differentiator**: its G2.5 contract substrate has landed (terminal spot tick time-weighted on-chain, `AetherHook.sol:209,369`); the keeper read path/staleness (#323) and exposure sizing (#324) are the remaining off-chain work before any TP/SL/auto-recenter trigger relies on it — exactly the substrate Alps.farm says v4 lacks.
 
 ### Why Robinhood-Chain-first, then Ethereum + L2s?
 - Robinhood Chain launched 2026-07 with Uniswap as its primary AMM; first-mover LP tooling captures new liquidity + volume before competitors.
@@ -337,12 +337,12 @@ bun run contracts:deploy:sepolia
 
 ## Security
 
-> Items marked **(target)** are phased work — Workstream C for CI hardening (Slither/Echidna), Phase 3 for MEV / rate-limit / circuit-breaker — not all live on `main` yet.
+> CI hardening (Slither/Echidna gates in `ci-status`) is **live on `main`** — see CI/CD above and `docs/runbooks/ci-gates-and-hermetic-builds.md`. Items marked **(target)** below are remaining phased work (Phase 3 MEV / rate-limit / circuit-breaker).
 
-- Test coverage >90% for contracts (Slither + Echidna in CI — **target**; gated once Workstream C lands)
+- Test coverage >90% for contracts (Slither gated in CI + Echidna in `ci-status` — live; see CI/CD above)
 - Test coverage >70% for backend (Vitest with @cloudflare/vitest-pool-workers)
 - Test coverage >70% for frontend (Vitest + Playwright)
-- SIWE auth (Sign-In with Ethereum), no passwords
+- SIWE auth (Sign-In with Ethereum), no passwords — unscoped `siwe@3.0.0` frozen; scoped `@signinwithethereum/siwe` ERC-1271 verify is the upgrade path (`docs/lib-audit-api-hono-siwe.md` action 2)
 - Nonce in Workers KV with 5-minute TTL
 - Security headers via Hono middleware (CSP, HSTS, X-Frame-Options)
 - Rate limiting on /swap endpoints — **Phase 3 target** (not yet implemented; see plan gap #5)
