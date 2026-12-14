@@ -4,7 +4,7 @@
  * Covers:
  * - makeWorkerEnvLayer provides the exact env instance back (7423)
  * - the tag is built on Context.Service, which IS the current service-key API
- *   in the pinned effect 4.0.0-beta.100 (Context.Tag is not exported by that
+ *   in the pinned effect 4.2.1 (Context.Tag is not exported by that
  *   version) — importing this module and providing the layer is the regression
  *   guard for d4cf
  */

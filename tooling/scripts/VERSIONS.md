@@ -49,7 +49,7 @@ Resolved locally (bun canary dist-tag binary, `packageManager: bun@canary`):
 
 Deliberate holds (not at registry latest, see AGENTS.md exceptions):
 
-- Effect family (`effect`, `@effect/sql-d1`, `@effect/vitest`, `@effect/platform-bun`, `@effect/platform-node`): exact `4.0.0-beta.100` single version across all workspaces. Latest is 4.2.1 GA; upgrading requires migrating `effect/unstable/sql` -> `effect/sql` and `effect/unstable/rpc` -> `effect/rpc` across 17 files plus a workspace-wide typecheck — a deliberate upgrade, not a drive-by bump.
+- Effect family (`effect`, `@effect/sql-d1`, `@effect/vitest`, `@effect/platform-bun`, `@effect/platform-node`): exact `4.2.1` GA single version across all workspaces (deliberate pin bump from `4.0.0-beta.100`, 2026-12-14). All five packages publish `4.2.1` as registry `latest`; the `effect/unstable/sql` -> `effect/sql` and `effect/unstable/rpc` -> `effect/rpc` migration landed in the same change (18 files).
 - `jsbi` (apps/api): `^3.2.5` (latest v3). Latest is 4.3.2, but @uniswap/v3-sdk / v4-sdk / sdk-core all depend on `jsbi ^3.1.4` and JSBI v4 instances throw inside `SwapMath.computeSwapStep`. Guarded in `renovate.json`.
 - Bun stays on the `canary` dist-tag (`packageManager` field); Renovate must not bump it.
 
