@@ -56,7 +56,33 @@ Deliberate holds (not at registry latest, see AGENTS.md exceptions):
 - `jsbi` (apps/api): `^3.2.5` (latest v3). Latest is 4.3.2, but @uniswap/v3-sdk / v4-sdk / sdk-core all depend on `jsbi ^3.1.4` and JSBI v4 instances throw inside `SwapMath.computeSwapStep`. Guarded in `renovate.json`.
 - Bun stays on the `canary` dist-tag (`packageManager` field); Renovate must not bump it.
 
-## History
+## Effect single-version pin strategy (2026-12-13, pins now GA 4.2.1)
 
-- 2026-06-30 (previous record): Bun 1.4.0-canary.1, TypeScript 7.0.1-rc
-  (tsgo), Biome 1.9.4, vitest 4.1.9. Superseded by the table above.
+One exact pin for the whole Effect family across every workspace. Current
+manifests (post #352 GA bump): `effect@4.2.1` (api, shared, infra/alchemy;
+web has no direct `effect` import — see the decode-seam rule below),
+`@effect/sql-d1@4.2.1` (api), `@effect/vitest@4.2.1` (api devDep, zero
+imports — removal proposed), and `@effect/platform-bun` +
+`@effect/platform-node` at `4.2.1` (infra/alchemy; pre-#338 this family
+skewed to `4.0.0-beta.101` — the skew this strategy exists to prevent).
+
+Rules:
+
+1. **Exact pins.** No ranges — the Effect family releases moving betas/majors
+   with import-shape changes (`effect/unstable/*` -> `effect/*` in the GA
+   4.2.1 bump), so a range can silently mix copies.
+2. **Bump workspace-wide in one PR.** Never bump one workspace alone.
+   Regenerate the root `bun.lock` and `infra/alchemy/bun.lock` in the same
+   change.
+3. **Gate every bump** on: shared typecheck + contract tests, web typecheck +
+   `test/lib/api.test.ts` + `test/lib/pools-resolver.test.ts`, api typecheck,
+   infra `tsc --noEmit` (plus `bun run plan:dev` for infra-only changes).
+4. **One copy decodes.** Under Bun isolated installs each workspace gets its
+   own physical `effect` copy; if web imported `effect` directly while
+   `@aetherdex/shared` schemas came from shared's copy, two copies would
+   bundle. Consumers decode only via the `decode*` helpers in
+   `packages/shared/src/schema.ts`; web does not import `effect`.
+5. **Platform by runtime.** infra/alchemy runs on Bun (see its README), so
+   `@effect/platform-bun` is the concrete-runtime package. `@effect/platform-node`
+   has no user-code imports (Alchemy declares both platform packages as
+   optional peers) — removal is proposed, validated with `alchemy plan` first.
