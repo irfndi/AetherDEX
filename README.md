@@ -55,7 +55,7 @@ bun run api:dev          # wrangler dev only (port 8080)
 bun run env:check        # verify the environment, change nothing
 bun run check:fast       # root + shared + web typecheck, plus biome (api typecheck excluded)
 bun run test:fast        # shared + web vitest suites (api suite excluded)
-bun run verify           # full typecheck + lint
+bun run verify           # full typecheck + lint + check:static
 
 # Full gates
 bun run typecheck        # every workspace (web runs tsr generate, api runs wrangler types)
@@ -85,7 +85,7 @@ Scoped single-workspace and single-test-file loops are documented in the golden-
 
 ## CI gates
 
-CI is green-gated on `main`: the `ci-status` job needs every gating job and fails closed on `cancelled`. Skipped jobs report as success, so a green docs-only PR may have run almost nothing; bot checks (Socket, GitGuardian, review bots) are not part of the gate. Slither runs gated on high/medium findings, and the Echidna job transparently skips while no harness exists. Runbook: [`docs/runbooks/ci-gates-and-hermetic-builds.md`](docs/runbooks/ci-gates-and-hermetic-builds.md). One known pre-existing failure at the time of writing: `bun run check:static` reports findings beyond its baseline on `main`, which is why `bun run verify` (typecheck + lint) does not include it yet. See the golden-path runbook.
+CI is green-gated on `main`: the `ci-status` job needs every gating job and fails closed on `cancelled`. Skipped jobs report as success, so a green docs-only PR may have run almost nothing; bot checks (Socket, GitGuardian, review bots) are not part of the gate. Slither runs gated on high/medium findings, and the Echidna fuzz job runs the harness under `packages/contracts/test/echidna/` (invariants for the hook oracle, router fee, and TPSL trigger safety). `bun run verify` includes `check:static` (baseline-gated import-boundary / illegal-state / dead-export gates). Runbook: [`docs/runbooks/ci-gates-and-hermetic-builds.md`](docs/runbooks/ci-gates-and-hermetic-builds.md).
 
 ## Where things live
 

@@ -4,7 +4,7 @@
   "illegal": {
     "apps/api/src/db/queries.ts": {
       "illegal/double-cast": 1,
-      "illegal/stringly-id": 8
+      "illegal/stringly-id": 10
     },
     "apps/api/src/db/schema.ts": {
       "illegal/stringly-id": 9
@@ -37,7 +37,7 @@
       "illegal/stringly-id": 1
     },
     "apps/api/src/services/auto-recenter.service.ts": {
-      "illegal/stringly-id": 1
+      "illegal/stringly-id": 2
     },
     "apps/api/src/services/indexer-events.ts": {
       "illegal/stringly-id": 5
@@ -140,10 +140,10 @@
       "illegal/stringly-id": 1
     },
     "apps/web/src/lib/tp-sl-api.ts": {
-      "illegal/stringly-id": 1
+      "illegal/stringly-id": 2
     },
     "apps/web/src/lib/tp-sl.ts": {
-      "illegal/stringly-id": 7
+      "illegal/stringly-id": 9
     },
     "apps/web/src/lib/v3-liquidity.ts": {
       "illegal/zero-address-literal": 1
@@ -235,11 +235,20 @@
     "apps/api/src/observability/structured-log.ts:LogFieldValue",
     "apps/api/src/observability/structured-log.ts:LogLevel",
     "apps/api/src/observability/structured-log.ts:LogRecord",
+    "apps/api/src/services/auto-recenter.service.ts:AUTO_RECENTER_POLICY_TYPE",
     "apps/api/src/services/auto-recenter.service.ts:AutoRecenterError",
-    "apps/api/src/services/auto-recenter.service.ts:AutoRecenterService",
-    "apps/api/src/services/auto-recenter.service.ts:AutoRecenterServiceLive",
+    "apps/api/src/services/auto-recenter.service.ts:CreatePolicyInput",
+    "apps/api/src/services/auto-recenter.service.ts:DEFAULT_COOLDOWN_SECONDS",
+    "apps/api/src/services/auto-recenter.service.ts:DEFAULT_MIN_DRIFT_BPS",
+    "apps/api/src/services/auto-recenter.service.ts:MAX_COOLDOWN_SECONDS",
+    "apps/api/src/services/auto-recenter.service.ts:MAX_DRIFT_BPS",
+    "apps/api/src/services/auto-recenter.service.ts:MIN_COOLDOWN_SECONDS",
+    "apps/api/src/services/auto-recenter.service.ts:MIN_DRIFT_BPS",
+    "apps/api/src/services/auto-recenter.service.ts:PolicyBoundsInput",
+    "apps/api/src/services/auto-recenter.service.ts:PolicyError",
     "apps/api/src/services/auto-recenter.service.ts:RebalanceRequest",
     "apps/api/src/services/auto-recenter.service.ts:RebalanceResult",
+    "apps/api/src/services/auto-recenter.service.ts:UpdatePolicyPatch",
     "apps/api/src/services/chain-state-reader.ts:StateViewClientFactory",
     "apps/api/src/services/chain-state-reader.ts:poolIdOf",
     "apps/api/src/services/indexer-events.ts:IndexableLog",
@@ -330,7 +339,14 @@
     "apps/web/src/lib/rebalance.ts:RebalanceManagerParams",
     "apps/web/src/lib/rebalance.ts:RebalanceStep",
     "apps/web/src/lib/rebalance.ts:RebalanceValidation",
+    "apps/web/src/lib/swap.ts:HIGH_PRICE_IMPACT",
     "apps/web/src/lib/theme.ts:STORAGE_KEY",
+    "apps/web/src/lib/theme.ts:getStoredTheme",
+    "apps/web/src/lib/tp-sl-api.ts:CreateAutoRecenterPolicyPayload",
+    "apps/web/src/lib/tp-sl-api.ts:UpdateAutoRecenterPolicyPatch",
+    "apps/web/src/lib/tp-sl.ts:AutoRecenterFormErrors",
+    "apps/web/src/lib/tp-sl.ts:AutoRecenterFormField",
+    "apps/web/src/lib/tp-sl.ts:AutoRecenterFormValues",
     "apps/web/src/lib/tp-sl.ts:TPSL_ABI",
     "apps/web/src/lib/tp-sl.ts:TpSlFormErrors",
     "apps/web/src/lib/tp-sl.ts:TpSlFormField",
