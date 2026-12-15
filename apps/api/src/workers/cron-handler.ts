@@ -12,6 +12,35 @@ import { readVolumeAlertConfig, runVolumeAlertsTick, type VolumeAlertSink } from
 import { buildIndexerChainConfig, isIndexerEnabled } from "./indexer-config"
 import { finalizedV3Head, nextV3IndexerRange, V3_INDEXER_NAME } from "./v3-indexer-cursor"
 
+/** Cloudflare Queues caps one sendBatch call at 100 messages. */
+const QUEUE_BATCH_SIZE = 100
+
+/**
+ * Enqueue many messages with the fewest queue operations: one sendBatch per
+ * 100 messages when the binding supports it (production), falling back to
+ * sequential send for bindings/doubles without it. A failed chunk is logged
+ * once and skipped — the next cron tick re-derives it from D1 state.
+ */
+async function sendQueueMessages(queue: Queue, bodies: readonly unknown[]): Promise<void> {
+  const sendBatch = (queue as unknown as { sendBatch?: (messages: readonly { body: unknown }[]) => Promise<unknown> })
+    .sendBatch
+  for (let i = 0; i < bodies.length; i += QUEUE_BATCH_SIZE) {
+    const chunk = bodies.slice(i, i + QUEUE_BATCH_SIZE)
+    try {
+      if (typeof sendBatch === "function") {
+        await sendBatch.call(
+          queue,
+          chunk.map((body) => ({ body })),
+        )
+      } else {
+        for (const body of chunk) await queue.send(body)
+      }
+    } catch (error) {
+      console.error(`[Queue] Failed to enqueue ${chunk.length} message(s):`, error)
+    }
+  }
+}
+
 /** Typed failure for a cron job that reached the scheduler boundary. */
 export class CronJobError extends Data.TaggedError("CronJobError")<{
   readonly message: string
@@ -214,38 +243,32 @@ const runKeeperTickEffect = (env: CronEnv, chainId: number) =>
 
     console.log(`[Keeper] Evaluating ${pendingOrders.length} pending orders`)
 
+    const orderMessages: unknown[] = []
     for (const order of pendingOrders) {
       if (typeof order.onchain_order_id !== "string" || !/^[0-9]+$/.test(order.onchain_order_id)) {
         console.warn(`[Keeper] Order ${order.id} has no valid on-chain order ID, skipping enqueue`)
         continue
       }
-      yield* Effect.tryPromise({
-        try: async () => {
-          await env.KEEPER_QUEUE.send({
-            type: "tp-sl-evaluate",
-            orderId: order.id,
-            onchainOrderId: order.onchain_order_id,
-            poolId: order.pool_id,
-            orderType: order.order_type,
-            zeroForOne: Boolean(order.zero_for_one),
-            amountIn: order.amount_in,
-            minAmountOut: order.min_amount_out,
-            triggerPriceX18: order.trigger_price_x18,
-            twapWindow: order.twap_window,
-            slippageBps: order.slippage_bps,
-            deadline: order.deadline,
-            userAddress: order.user_address,
-            chainId,
-          })
-        },
-        catch: (cause) =>
-          new CronJobError({ message: `Keeper enqueue failed for order ${order.id}: ${String(cause)}`, cause }),
-      }).pipe(
-        Effect.catch((error) =>
-          Effect.sync(() => console.error(`[Keeper] Failed to enqueue order ${order.id}:`, error)),
-        ),
-      )
+      orderMessages.push({
+        type: "tp-sl-evaluate",
+        orderId: order.id,
+        onchainOrderId: order.onchain_order_id,
+        poolId: order.pool_id,
+        orderType: order.order_type,
+        zeroForOne: Boolean(order.zero_for_one),
+        amountIn: order.amount_in,
+        minAmountOut: order.min_amount_out,
+        triggerPriceX18: order.trigger_price_x18,
+        twapWindow: order.twap_window,
+        slippageBps: order.slippage_bps,
+        deadline: order.deadline,
+        userAddress: order.user_address,
+        chainId,
+      })
     }
+    // One sendBatch per 100 messages; a failed chunk is logged once and
+    // skipped (the next tick re-derives it from D1 state).
+    yield* Effect.promise(() => sendQueueMessages(env.KEEPER_QUEUE, orderMessages))
 
     const expiredRows = (yield* sql`
       SELECT COUNT(*) AS changes FROM tp_sl_orders
@@ -275,34 +298,22 @@ const runKeeperTickEffect = (env: CronEnv, chainId: number) =>
     if (outOfRangePositions.length > 0) {
       console.log(`[Keeper] Checking ${outOfRangePositions.length} positions for auto-recenter`)
 
-      for (const pos of outOfRangePositions) {
-        yield* Effect.tryPromise({
-          try: async () => {
-            await env.KEEPER_QUEUE.send({
-              type: "auto-recenter-check",
-              policyId: pos.id,
-              positionId: pos.position_id,
-              poolId: pos.pool_id,
-              userAddress: pos.user_address,
-              tickLower: pos.tick_lower,
-              tickUpper: pos.tick_upper,
-              minDriftBps: pos.min_drift_bps,
-              chainId,
-            })
-          },
-          catch: (cause) =>
-            new CronJobError({
-              message: `Keeper enqueue failed for auto-recenter position ${pos.position_id}: ${String(cause)}`,
-              cause,
-            }),
-        }).pipe(
-          Effect.catch((error) =>
-            Effect.sync(() =>
-              console.error(`[Keeper] Failed to enqueue auto-recenter for position ${pos.position_id}:`, error),
-            ),
-          ),
-        )
-      }
+      yield* Effect.promise(() =>
+        sendQueueMessages(
+          env.KEEPER_QUEUE,
+          outOfRangePositions.map((pos) => ({
+            type: "auto-recenter-check",
+            policyId: pos.id,
+            positionId: pos.position_id,
+            poolId: pos.pool_id,
+            userAddress: pos.user_address,
+            tickLower: pos.tick_lower,
+            tickUpper: pos.tick_upper,
+            minDriftBps: pos.min_drift_bps,
+            chainId,
+          })),
+        ),
+      )
     }
 
     console.log("[Keeper] Tick completed")
@@ -391,32 +402,44 @@ const refreshTopPoolsEffect = (env: CronEnv, chainId: number) =>
     const priceEntries = yield* Effect.forEach(Array.from(tokenAddresses), readPricePayload, { concurrency: 10 })
     const prices = new Map<string, CachedPricePayload | null>(priceEntries)
 
+    const poolSpotWrites: { poolId: string; payload: string }[] = []
     for (const pool of pools) {
-      const t0 = prices.get(pool.token0_address) ?? null
-      const t1 = prices.get(pool.token1_address) ?? null
+      try {
+        const t0 = prices.get(pool.token0_address) ?? null
+        const t1 = prices.get(pool.token1_address) ?? null
 
-      if (t0?.priceUsd && t1?.priceUsd && t0.priceUsd > 0 && t1.priceUsd > 0) {
-        const PRICE_DECIMALS = 6
-        const numerator = toScaledBigInt(t0.priceUsd, PRICE_DECIMALS)
-        const denominator = toScaledBigInt(t1.priceUsd, PRICE_DECIMALS)
-        if (denominator === 0n) continue
-        const spotPriceX18 = String((numerator * 10n ** 18n) / denominator)
-        // Include the pool's current on-chain tick: the auto-recenter handler
-        // derives its position/range decision from poolSpot.tick.
-        yield* kvSvc
-          .putRaw(
-            env.CACHE,
-            `poolSpot:${pool.pool_id}`,
-            JSON.stringify({ price: spotPriceX18, tick: pool.current_tick, updatedAt: Date.now() }),
-            120,
-          )
-          .pipe(
-            Effect.catch((error) =>
-              Effect.sync(() => console.error(`Failed to write poolSpot for ${pool.pool_id}:`, error)),
-            ),
-          )
+        if (t0?.priceUsd && t1?.priceUsd && t0.priceUsd > 0 && t1.priceUsd > 0) {
+          const PRICE_DECIMALS = 6
+          const numerator = toScaledBigInt(t0.priceUsd, PRICE_DECIMALS)
+          const denominator = toScaledBigInt(t1.priceUsd, PRICE_DECIMALS)
+          if (denominator === 0n) continue
+          const spotPriceX18 = String((numerator * 10n ** 18n) / denominator)
+          // Include the pool's current on-chain tick: the auto-recenter handler
+          // derives its position/range decision from poolSpot.tick.
+          poolSpotWrites.push({
+            poolId: pool.pool_id,
+            payload: JSON.stringify({ price: spotPriceX18, tick: pool.current_tick, updatedAt: Date.now() }),
+          })
+        }
+      } catch (error) {
+        console.error(`Failed to write poolSpot for ${pool.pool_id}:`, error)
       }
     }
+
+    // KV writes are independent — issue them in bounded parallel batches
+    // instead of one sequential round trip per pool.
+    yield* Effect.forEach(
+      poolSpotWrites,
+      (write) =>
+        kvSvc
+          .putRaw(env.CACHE, `poolSpot:${write.poolId}`, write.payload, 120)
+          .pipe(
+            Effect.catch((error) =>
+              Effect.sync(() => console.error(`Failed to write poolSpot for ${write.poolId}:`, error)),
+            ),
+          ),
+      { concurrency: 20 },
+    )
 
     console.log(`Refreshed ${pools.length} pools, ${tokenAddresses.size} tokens queued`)
   })
@@ -449,18 +472,14 @@ const enqueuePriceRefreshEffect = (env: CronEnv, chainId: number) =>
 
     if (tokens.length === 0) return
 
+    const batches: unknown[] = []
     for (let i = 0; i < tokens.length; i += 50) {
-      const batch = tokens.slice(i, i + 50).map((t) => t.address)
-      yield* Effect.tryPromise({
-        try: async () => {
-          await env.PRICE_QUEUE.send({
-            type: "price-refresh",
-            tokens: batch,
-          })
-        },
-        catch: (cause) => new CronJobError({ message: `Price queue send failed: ${String(cause)}`, cause }),
+      batches.push({
+        type: "price-refresh",
+        tokens: tokens.slice(i, i + 50).map((t) => t.address),
       })
     }
+    yield* Effect.promise(() => sendQueueMessages(env.PRICE_QUEUE, batches))
 
     console.log(`Enqueued price refresh for ${tokens.length} tokens`)
   })

@@ -1,6 +1,6 @@
 import { Context, Effect, Layer } from "effect"
 import { SqlClient } from "effect/sql"
-import { createPublicClient, http } from "viem"
+import { createPublicClient, http, type PublicClient } from "viem"
 import { insertLiquidityEvent } from "../db/queries"
 import type { RawLog } from "./v3-liquidity-events"
 import { parseV3LiquidityLog } from "./v3-liquidity-events"
@@ -15,6 +15,11 @@ export type V3LiquidityIndexerConfig = {
   readonly rpcUrl: string
   readonly positionManager: `0x${string}`
   readonly pools: readonly V3PoolIndexConfig[]
+  /**
+   * Optional override for the viem PublicClient (mirrors IndexerChainConfig).
+   * Production builds the default HTTP client from `rpcUrl`; tests inject a fake.
+   */
+  readonly clientFactory?: (rpcUrl: string) => PublicClient
 }
 
 export class V3LiquidityIndexerError {
@@ -38,9 +43,16 @@ export const V3LiquidityIndexer = Context.Service<V3LiquidityIndexer>("@aetherde
 const makeV3LiquidityIndexer = (config: V3LiquidityIndexerConfig) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
-    const client = createPublicClient({ transport: http(config.rpcUrl) })
+    const client = (config.clientFactory ?? ((url: string) => createPublicClient({ transport: http(url) })))(
+      config.rpcUrl,
+    )
 
+    // eth_chainId round trip once per service instance instead of once per
+    // latestBlock/indexRange call (the cron tick calls both): the chain an
+    // endpoint serves cannot change under a live client.
+    let chainVerified = false
     const verifyRpcChain = Effect.gen(function* () {
+      if (chainVerified) return
       const rpcChainId = yield* Effect.tryPromise({
         try: () => client.getChainId(),
         catch: (error) =>
@@ -53,6 +65,7 @@ const makeV3LiquidityIndexer = (config: V3LiquidityIndexerConfig) =>
         catch: (error) =>
           error instanceof V3LiquidityIndexerError ? error : new V3LiquidityIndexerError(String(error)),
       })
+      chainVerified = true
     })
 
     const latestBlock = Effect.gen(function* () {
@@ -115,26 +128,33 @@ const makeV3LiquidityIndexer = (config: V3LiquidityIndexerConfig) =>
         for (let i = 0; i < uniqueBlocks.length; i += 1) {
           timestampByBlock.set(uniqueBlocks[i], Number(timestamps[i].timestamp))
         }
-        for (const item of parsed) {
-          const event = item.event
-          yield* insertLiquidityEvent({
-            chainId: config.chainId,
-            protocol: event.protocol,
-            eventType: event.eventType,
-            txHash: event.txHash,
-            logIndex: event.logIndex,
-            blockNumber: event.blockNumber,
-            blockTimestamp: timestampByBlock.get(item.blockNumber) ?? 0,
-            poolId: event.poolId,
-            tokenId: event.tokenId,
-            ownerAddress: event.ownerAddress,
-            tickLower: event.tickLower,
-            tickUpper: event.tickUpper,
-            liquidityDelta: event.liquidityDelta,
-            amount0: event.amount0,
-            amount1: event.amount1,
-          }).pipe(Effect.provideService(SqlClient.SqlClient, sql))
-        }
+        // Idempotent inserts (ON CONFLICT DO NOTHING) are independent of each
+        // other — persist with bounded concurrency instead of one sequential
+        // D1 round trip per event.
+        yield* Effect.forEach(
+          parsed,
+          (item) => {
+            const event = item.event
+            return insertLiquidityEvent({
+              chainId: config.chainId,
+              protocol: event.protocol,
+              eventType: event.eventType,
+              txHash: event.txHash,
+              logIndex: event.logIndex,
+              blockNumber: event.blockNumber,
+              blockTimestamp: timestampByBlock.get(item.blockNumber) ?? 0,
+              poolId: event.poolId,
+              tokenId: event.tokenId,
+              ownerAddress: event.ownerAddress,
+              tickLower: event.tickLower,
+              tickUpper: event.tickUpper,
+              liquidityDelta: event.liquidityDelta,
+              amount0: event.amount0,
+              amount1: event.amount1,
+            }).pipe(Effect.provideService(SqlClient.SqlClient, sql))
+          },
+          { concurrency: 8, discard: true },
+        )
         return parsed.length
       }).pipe(
         Effect.catch((error) =>

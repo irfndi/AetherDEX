@@ -249,7 +249,7 @@ const makeKeeperService = Effect.gen(function* () {
 
       // 1. Check pending TP/SL orders
       const pendingOrders = (yield* sql`
-        SELECT * FROM tp_sl_orders
+        SELECT id, pool_id, trigger_price_x18, twap_window FROM tp_sl_orders
         WHERE chain_id = ${chainId} AND status = 'pending' AND deadline > ${Date.now()}
         ORDER BY created_at ASC
         LIMIT 100
@@ -274,7 +274,10 @@ const makeKeeperService = Effect.gen(function* () {
 
       // 2. Check active position policies for rebalancing
       const activePolicies = (yield* sql`
-        SELECT * FROM position_policies
+        SELECT id, user_address, position_id, pool_id, policy_type, is_active,
+               last_rebalance_at, rebalance_count, min_drift_bps, cooldown_seconds,
+               created_at, chain_id
+        FROM position_policies
         WHERE chain_id = ${chainId} AND is_active = 1
         LIMIT 50
       `) as unknown as readonly Record<string, unknown>[]
@@ -349,7 +352,10 @@ const makeKeeperService = Effect.gen(function* () {
   const getActivePolicies = (chainId: number): Effect.Effect<readonly PositionPolicy[], KeeperError, never> =>
     Effect.gen(function* () {
       const rows = (yield* sql`
-        SELECT * FROM position_policies
+        SELECT id, user_address, position_id, pool_id, policy_type, is_active,
+               last_rebalance_at, rebalance_count, min_drift_bps, cooldown_seconds,
+               created_at, chain_id
+        FROM position_policies
         WHERE chain_id = ${chainId} AND is_active = 1
         ORDER BY created_at DESC
       `) as unknown as readonly Record<string, unknown>[]
