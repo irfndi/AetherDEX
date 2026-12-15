@@ -17,6 +17,46 @@ import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol
 import {Errors} from "../lib/Errors.sol";
 import {IAetherFactory} from "../interfaces/IAetherFactory.sol";
 
+/// @title ProtocolFee
+/// @notice Shared flat protocol entry fee: 10 bps (0.1%) on deposit gross, floored.
+/// @dev Single source of truth for the fee rate and math, used by both
+///      {AetherRouter} (v4 deposits) and the v3 zap executor so the two paths
+///      cannot drift. Fee transfer is direct to the caller's immutable treasury
+///      (non-custodial: the charging contract never retains fee balances); the
+///      caller emits its own `ProtocolFeeCharged` event for ABI compatibility.
+library ProtocolFee {
+    using SafeERC20 for IERC20;
+
+    /// @notice Flat protocol entry fee charged on liquidity deposits: 10 bps = 0.1%
+    uint24 internal constant PROTOCOL_FEE_BPS = 10;
+
+    /// @notice Basis-point denominator for fee math
+    uint256 internal constant BPS_DENOMINATOR = 10_000;
+
+    /// @notice Exact entry fee for a gross deposit amount: floor(amount * bps / 10_000)
+    function entryFee(uint256 amountIn) internal pure returns (uint256 fee) {
+        fee = (amountIn * PROTOCOL_FEE_BPS) / BPS_DENOMINATOR;
+    }
+
+    /// @notice Transfer the entry fee on `amountIn` to `treasury` and return the net.
+    /// @dev No-op (zero fee) when `amountIn` is too small for a full bps slice.
+    /// @param token The deposit input token (ERC20)
+    /// @param amountIn Gross input amount already pulled by the caller
+    /// @param treasury Immutable fee recipient (validated non-zero by callers)
+    /// @return amountAfterFee Input net of the entry fee
+    /// @return fee Entry fee transferred to the treasury
+    function chargeEntryFee(IERC20 token, uint256 amountIn, address treasury)
+        internal
+        returns (uint256 amountAfterFee, uint256 fee)
+    {
+        fee = entryFee(amountIn);
+        amountAfterFee = amountIn - fee;
+        if (fee > 0) {
+            token.safeTransfer(treasury, fee);
+        }
+    }
+}
+
 /// @title AetherRouter
 /// @notice User-facing router for AetherDEX swaps and liquidity operations
 /// @dev Wraps Uniswap V4 PoolManager via the unlock/callback pattern.
@@ -38,10 +78,12 @@ contract AetherRouter is IUnlockCallback, Ownable, ReentrancyGuard {
     /// @notice Flat protocol entry fee charged on liquidity deposits: 10 bps = 0.1%
     /// @dev Hard-coded constant — deliberately NOT owner-adjustable. Changing the rate
     ///      requires a redeploy (locked owner decision: flat 0.1% to treasury, no token).
-    uint24 public constant PROTOCOL_FEE_BPS = 10;
+    ///      Sourced from the shared {ProtocolFee} library so the router and v3 zap
+    ///      executor can never drift apart.
+    uint24 public constant PROTOCOL_FEE_BPS = ProtocolFee.PROTOCOL_FEE_BPS;
 
     /// @notice Basis-point denominator for fee math
-    uint256 internal constant BPS_DENOMINATOR = 10_000;
+    uint256 internal constant BPS_DENOMINATOR = ProtocolFee.BPS_DENOMINATOR;
 
     /// @notice Immutable treasury that receives protocol entry fees via direct transfer
     address public immutable treasury;
@@ -592,10 +634,9 @@ contract AetherRouter is IUnlockCallback, Ownable, ReentrancyGuard {
     /// @param amountIn The gross input amount pulled from the user
     /// @return amountAfterFee The input net of the entry fee
     function _chargeEntryFee(address token, uint256 amountIn) internal returns (uint256 amountAfterFee) {
-        uint256 fee = (amountIn * PROTOCOL_FEE_BPS) / BPS_DENOMINATOR;
-        amountAfterFee = amountIn - fee;
+        uint256 fee;
+        (amountAfterFee, fee) = ProtocolFee.chargeEntryFee(IERC20(token), amountIn, treasury);
         if (fee > 0) {
-            IERC20(token).safeTransfer(treasury, fee);
             emit ProtocolFeeCharged(token, fee, treasury);
         }
     }
