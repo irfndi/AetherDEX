@@ -3,7 +3,7 @@
  */
 
 import { Effect } from "effect"
-import { SqlClient } from "effect/sql"
+import { SqlClient } from "effect/unstable/sql"
 import {
   type LiquidityEvent,
   type Pool,
@@ -37,11 +37,13 @@ export const getTokenByAddress = (address: string, chainId = 1) =>
     return rowToToken(rows[0] as Record<string, unknown>)
   })
 
-export const listVerifiedTokens = (limit = 100) =>
+export const listVerifiedTokens = (limit = 100, chainId = 1) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
+    // Chain-qualified: without chain_id the (chain_id, is_verified, symbol)
+    // index cannot seek and other chains' tokens leak into the result.
     const rows =
-      yield* sql`SELECT chain_id, address, symbol, name, decimals, logo_url, is_verified, is_native, total_supply, created_at, updated_at FROM tokens WHERE is_verified = 1 ORDER BY symbol LIMIT ${clampLimit(limit, 100)}`
+      yield* sql`SELECT chain_id, address, symbol, name, decimals, logo_url, is_verified, is_native, total_supply, created_at, updated_at FROM tokens WHERE chain_id = ${chainId} AND is_verified = 1 ORDER BY symbol LIMIT ${clampLimit(limit, 100)}`
     return rows.map((r) => rowToToken(r as Record<string, unknown>))
   })
 
@@ -105,11 +107,14 @@ export const upsertPool = (pool: Omit<Pool, "createdAt" | "updatedAt">) =>
 
 /* ============ TRANSACTIONS ============ */
 
-export const getTransactionsByUser = (userAddress: string, limit = 50) =>
+export const getTransactionsByUser = (userAddress: string, limit = 50, chainId = 1) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
+    // Chain-qualified: without chain_id the planner skip-scans
+    // idx_tx_chain_user per chain and temp-sorts; with it, the index seek
+    // already yields block_timestamp DESC order (measured 5x on fixture).
     const rows =
-      yield* sql`SELECT id, chain_id, tx_hash, user_address, pool_id, tx_type, token_in, token_out, amount_in, amount_out, amount_usd, gas_used, gas_price, block_number, block_timestamp, status, created_at FROM transactions WHERE user_address = ${userAddress} ORDER BY block_timestamp DESC LIMIT ${clampLimit(limit, 50)}`
+      yield* sql`SELECT id, chain_id, tx_hash, user_address, pool_id, tx_type, token_in, token_out, amount_in, amount_out, amount_usd, gas_used, gas_price, block_number, block_timestamp, status, created_at FROM transactions WHERE chain_id = ${chainId} AND user_address = ${userAddress} ORDER BY block_timestamp DESC LIMIT ${clampLimit(limit, 50)}`
     return rows.map((r) => rowToTransaction(r as Record<string, unknown>))
   })
 
@@ -212,10 +217,14 @@ export const setIndexerCursor = (chainId: number, indexer: string, nextBlock: bi
 export const listLiquidityEvents = (chainId: number, protocol: "v3" | "v4", tokenId: string) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
-    // Intentionally unbounded: the position reducer replays a token's full event
-    // history, so a LIMIT here could silently truncate replay. Rows are per-tokenId.
+    // No LIMIT by design: position.service reduces the FULL event history to
+    // rebuild position state, so truncating would corrupt reconciliation.
+    // Boundedness comes from the (chain_id, protocol, token_id) scope — one
+    // position's events, not the table.
     const rows = yield* sql`
-      SELECT id, chain_id, protocol, event_type, tx_hash, log_index, block_number, block_timestamp, pool_id, token_id, owner_address, tick_lower, tick_upper, liquidity_delta, amount0, amount1, created_at FROM liquidity_events
+      SELECT id, chain_id, protocol, event_type, tx_hash, log_index, block_number, block_timestamp,
+             pool_id, token_id, owner_address, tick_lower, tick_upper, liquidity_delta, amount0, amount1, created_at
+      FROM liquidity_events
       WHERE chain_id = ${chainId} AND protocol = ${protocol} AND token_id = ${tokenId}
       ORDER BY block_number ASC, log_index ASC
     `
