@@ -10,16 +10,16 @@ still transcode at zone level, outside Worker control).
 
 ## Endpoint inventory (searched, not assumed)
 
-| Endpoint | Fixture | Notes |
-|---|---|---|
-| `GET /pools?limit=50` | 50 pools | default limit |
-| `GET /tokens?limit=100` | 100 tokens | default limit |
-| `GET /users/:address/positions` | 20 positions, 3 pools | route cap was a hard 100, no pagination params |
-| `GET /tp-sl/pools/:poolId` | 25 orders | was unbounded (no LIMIT) |
-| `GET /quote` | 1 quote + fee breakdown | |
-| `GET /v3/quote` | 1 quote + fee breakdown | |
-| candlesticks / charts / history | — | **no such HTTP endpoint exists** (charts are client-side; trade history is the internal R2 `trades/*.jsonl.gz` archive, already gzipped) |
-| `GET /price-guard` | small single object | compression/ETag policy only (`no-store`) |
+| Endpoint                        | Fixture                 | Notes                                                                                                                                    |
+| ------------------------------- | ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /pools?limit=50`           | 50 pools                | default limit                                                                                                                            |
+| `GET /tokens?limit=100`         | 100 tokens              | default limit                                                                                                                            |
+| `GET /users/:address/positions` | 20 positions, 3 pools   | route cap was a hard 100, no pagination params                                                                                           |
+| `GET /tp-sl/pools/:poolId`      | 25 orders               | was unbounded (no LIMIT)                                                                                                                 |
+| `GET /quote`                    | 1 quote + fee breakdown |                                                                                                                                          |
+| `GET /v3/quote`                 | 1 quote + fee breakdown |                                                                                                                                          |
+| candlesticks / charts / history | —                       | **no such HTTP endpoint exists** (charts are client-side; trade history is the internal R2 `trades/*.jsonl.gz` archive, already gzipped) |
+| `GET /price-guard`              | small single object     | compression/ETag policy only (`no-store`)                                                                                                |
 
 ## Findings (before)
 
@@ -42,15 +42,15 @@ still transcode at zone level, outside Worker control).
 
 ## Measured sizes (bytes)
 
-| Endpoint | legacy raw | legacy gzip | compact raw | compact gzip | shaping-only | combined (raw → compact+gzip) |
-|---|---:|---:|---:|---:|---:|---:|
-| `GET /pools?limit=50` | 25,659 | 4,727 | 15,323 | 4,176 | −40.3% | −83.7% |
-| `GET /tokens?limit=100` | 29,874 | 3,896 | 15,001 | 3,611 | −49.8% | −87.9% |
-| `GET /users/:a/positions` (20) | 16,790 | 1,181 | 7,727 | 1,045 | −54.0% | −93.8% |
-| `GET /tp-sl/pools/:id` (25) | 13,196 | 1,013 | 5,588 | 780 | −57.7% | −94.1% |
-| `GET /quote` | 536 | 334 | 376 | 252 | −29.9% | −53.0% |
-| `GET /v3/quote` | 283 | 211 | 123 | 124 | −56.5% | −56.2% |
-| **Totals** | **86,338** | **11,362** | **44,138** | **9,988** | **−48.9%** | **−88.4%** |
+| Endpoint                       | legacy raw | legacy gzip | compact raw | compact gzip | shaping-only | combined (raw → compact+gzip) |
+| ------------------------------ | ---------: | ----------: | ----------: | -----------: | -----------: | ----------------------------: |
+| `GET /pools?limit=50`          |     25,659 |       4,727 |      15,323 |        4,176 |       −40.3% |                        −83.7% |
+| `GET /tokens?limit=100`        |     29,874 |       3,896 |      15,001 |        3,611 |       −49.8% |                        −87.9% |
+| `GET /users/:a/positions` (20) |     16,790 |       1,181 |       7,727 |        1,045 |       −54.0% |                        −93.8% |
+| `GET /tp-sl/pools/:id` (25)    |     13,196 |       1,013 |       5,588 |          780 |       −57.7% |                        −94.1% |
+| `GET /quote`                   |        536 |         334 |         376 |          252 |       −29.9% |                        −53.0% |
+| `GET /v3/quote`                |        283 |         211 |         123 |          124 |       −56.5% |                        −56.2% |
+| **Totals**                     | **86,338** |  **11,362** |  **44,138** |    **9,988** |   **−48.9%** |                    **−88.4%** |
 
 Reading: shaping alone (raw→raw) is −48.9% aggregate (pools −40.3% is
 data-bound: sqrtPriceX96 + addresses are irreducible without dropping data).

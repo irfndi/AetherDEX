@@ -24,13 +24,13 @@ import {
   type SubmissionResult,
 } from "../lib/keeper-signer"
 import { IndexerService, IndexerServiceLive, type IndexerSource } from "../services/indexer.service"
-import { KVCacheService } from "../services/kv"
 import {
   evaluateTwapFreshness,
   parseTwapCacheEntry,
   resolveTwapWindowSeconds,
   twapCacheKey,
 } from "../services/keeper-twap"
+import { KVCacheService } from "../services/kv"
 import { R2StorageService, type TradeRecord } from "../services/r2"
 import { MAX_TICK, MIN_TICK } from "../services/tick-bounds"
 import { buildIndexerChainConfig, isIndexerEnabled } from "./indexer-config"
