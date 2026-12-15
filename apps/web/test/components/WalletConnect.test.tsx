@@ -66,6 +66,19 @@ describe("WalletConnect", () => {
     expect(screen.getByText("Injected").closest("ul")?.parentElement?.className).toContain("dropdown-open")
   })
 
+  it("closes on Escape and returns focus to the trigger", async () => {
+    const user = userEvent.setup()
+    render(<WalletConnect />)
+    const trigger = screen.getByRole("button", { name: "Connect Wallet" })
+
+    await user.click(trigger)
+    expect(trigger).toHaveAttribute("aria-expanded", "true")
+
+    await user.keyboard("{Escape}")
+    expect(trigger).toHaveAttribute("aria-expanded", "false")
+    expect(document.activeElement).toBe(trigger)
+  })
+
   it("renders the address and network list when connected", () => {
     renderConnected()
 
