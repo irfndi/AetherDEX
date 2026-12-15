@@ -12,7 +12,11 @@
  *
  * Budget: pool lookups/pool upserts coalesced per pool per batch and user
  * upserts deduplicated per sender per batch, so the same workload must cost
- * <= 160 statements (1 + 1 pool + 20 users + 119 swaps + 1 ≈ 142). The test
+ * <= 165 statements (1 + 1 pool + 20 users + 119 swaps + 20 observation
+ * chunks + 1 ≈ 162). Observation chunks are 6 rows per statement because
+ * D1 caps bound parameters at 100 per statement (15 columns x 6 = 90);
+ * the 20 chunks retain the tick series profitability needs (0012) at
+ * ~1 statement per 7 swaps instead of 1 per swap. The test
  * also prints median wall time over 3 runs (fresh chain per run).
  */
 
@@ -27,12 +31,13 @@ import m0004 from "../migrations/0004_phase1_chain_and_events.sql?raw"
 import m0005 from "../migrations/0005_chain_qualified_pool_keys.sql?raw"
 import m0006 from "../migrations/0006_chain_qualified_price_cache.sql?raw"
 import m0007 from "../migrations/0007_v3_indexer_cursor.sql?raw"
+import m0012 from "../migrations/0012_profitability_retention.sql?raw"
 import { makeDbLayer } from "../src/db/client"
 import { type IndexerChainConfig, IndexerService, IndexerServiceLive } from "../src/services/indexer.service"
 import { V4_POOL_MANAGER_ABI } from "../src/services/indexer-events"
 import { V3LiquidityIndexer, V3LiquidityIndexerLive } from "../src/services/v3-liquidity-indexer.service"
 
-const MIGRATIONS = [m0001, m0002, m0003, m0004, m0005, m0006, m0007]
+const MIGRATIONS = [m0001, m0002, m0003, m0004, m0005, m0006, m0007, m0012]
 
 const splitStatements = (script: string): string[] =>
   script
@@ -216,7 +221,7 @@ describe("PERF IndexerService statement budget", () => {
       }),
     )
     for (const r of runs) {
-      expect(r.statements).toBeLessThanOrEqual(160)
+      expect(r.statements).toBeLessThanOrEqual(165)
     }
   }, 60_000)
 })

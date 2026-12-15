@@ -2,6 +2,7 @@ import { Context, Effect, Layer } from "effect"
 import { SqlClient } from "effect/sql"
 import { createPublicClient, http, type PublicClient } from "viem"
 import { insertLiquidityEvent } from "../db/queries"
+import { loadReceiptGas, type ReceiptGas } from "./indexer-events"
 import type { RawLog } from "./v3-liquidity-events"
 import { parseV3LiquidityLog } from "./v3-liquidity-events"
 
@@ -128,6 +129,18 @@ const makeV3LiquidityIndexer = (config: V3LiquidityIndexerConfig) =>
         for (let i = 0; i < uniqueBlocks.length; i += 1) {
           timestampByBlock.set(uniqueBlocks[i], Number(timestamps[i].timestamp))
         }
+        // Best-effort receipt gas per unique tx (0012); failures leave NULLs.
+        const gasByTxHash: ReadonlyMap<string, ReceiptGas> = yield* Effect.tryPromise({
+          try: () =>
+            loadReceiptGas(
+              client,
+              parsed.map((item) => item.event.txHash),
+            ),
+          catch: (error) =>
+            new V3LiquidityIndexerError(
+              `Unable to read v3 receipts: ${error instanceof Error ? error.message : String(error)}`,
+            ),
+        }).pipe(Effect.catch(() => Effect.succeed(new Map<string, ReceiptGas>())))
         // Idempotent inserts (ON CONFLICT DO NOTHING) are independent of each
         // other — persist with bounded concurrency instead of one sequential
         // D1 round trip per event.
@@ -135,6 +148,7 @@ const makeV3LiquidityIndexer = (config: V3LiquidityIndexerConfig) =>
           parsed,
           (item) => {
             const event = item.event
+            const gas = gasByTxHash.get(event.txHash)
             return insertLiquidityEvent({
               chainId: config.chainId,
               protocol: event.protocol,
@@ -151,6 +165,9 @@ const makeV3LiquidityIndexer = (config: V3LiquidityIndexerConfig) =>
               liquidityDelta: event.liquidityDelta,
               amount0: event.amount0,
               amount1: event.amount1,
+              gasUsed: gas?.gasUsed ?? null,
+              gasPrice: gas?.gasPrice ?? null,
+              gasCostWei: gas?.gasCostWei ?? null,
             }).pipe(Effect.provideService(SqlClient.SqlClient, sql))
           },
           { concurrency: 8, discard: true },

@@ -4,14 +4,24 @@ import { createPublicClient, http, type PublicClient } from "viem"
 import {
   getPoolById,
   insertLiquidityEvent,
+  insertPoolObservations,
   type RecordSwapInput,
   recordSwap,
   setIndexerCursor,
   upsertPool,
   upsertUser,
 } from "../db/queries"
-import type { LiquidityEvent, Pool } from "../db/schema"
-import { parseV4PoolManagerLog, toRawLog, type V4PoolManagerEvent, type V4SwapEvent } from "./indexer-events"
+import type { LiquidityEvent, Pool, PoolObservation } from "../db/schema"
+import {
+  loadReceiptGas,
+  parseV3PoolSwapLog,
+  parseV4PoolManagerLog,
+  type ReceiptGas,
+  toRawLog,
+  type V3PoolSwapEvent,
+  type V4PoolManagerEvent,
+  type V4SwapEvent,
+} from "./indexer-events"
 import type { RawLog, V3LiquidityEvent } from "./v3-liquidity-events"
 import { parseV3LiquidityLog } from "./v3-liquidity-events"
 
@@ -74,6 +84,7 @@ const defaultClientFactory = (rpcUrl: string): PublicClient => createPublicClien
 /** A decoded event that maps to one or more idempotent D1 writes. */
 type ParsedIndexerEvent =
   | { readonly kind: "v3"; readonly event: V3LiquidityEvent; readonly block: number }
+  | { readonly kind: "v3_swap"; readonly event: V3PoolSwapEvent; readonly block: number }
   | { readonly kind: "v4"; readonly event: V4PoolManagerEvent; readonly block: number }
 
 const makeIndexerService = (chains: readonly IndexerChainConfig[]) =>
@@ -159,7 +170,11 @@ const makeIndexerService = (chains: readonly IndexerChainConfig[]) =>
             poolAddress: raw.address,
             poolId: raw.address.toLowerCase(),
           })
-          return event ? { kind: "v3", event, block } : null
+          if (event) return { kind: "v3", event, block }
+          // Pool Swap events carry the tick/liquidity series profitability
+          // retention needs (0012); they are not liquidity events.
+          const swap = parseV3PoolSwapLog(raw)
+          return swap ? { kind: "v3_swap", event: swap, block } : null
         }
         case "v4_pool_manager": {
           const event = parseV4PoolManagerLog(raw)
@@ -192,6 +207,7 @@ const makeIndexerService = (chains: readonly IndexerChainConfig[]) =>
       chainId: number,
       event: V3LiquidityEvent,
       blockTimestamp: number,
+      gas: ReceiptGas | undefined,
     ): LiquidityInsertInput => ({
       chainId,
       protocol: event.protocol,
@@ -208,6 +224,9 @@ const makeIndexerService = (chains: readonly IndexerChainConfig[]) =>
       liquidityDelta: event.liquidityDelta,
       amount0: event.amount0,
       amount1: event.amount1,
+      gasUsed: gas?.gasUsed ?? null,
+      gasPrice: gas?.gasPrice ?? null,
+      gasCostWei: gas?.gasCostWei ?? null,
     })
 
     const swapSides = (event: V4SwapEvent, pool: Pool | null) => {
@@ -266,17 +285,52 @@ const makeIndexerService = (chains: readonly IndexerChainConfig[]) =>
         const uniqueBlocks = [...new Set(parsed.map((item) => item.block))]
         const client = yield* getClient(chainId)
         const timestampByBlock = yield* loadTimestamps(chainId, client, uniqueBlocks)
+        // Best-effort receipt gas per unique tx (0012): deduped across every
+        // event in the batch; unavailable receipts leave NULL columns.
+        const gasByTxHash = yield* Effect.tryPromise({
+          try: () =>
+            loadReceiptGas(
+              client,
+              parsed.map((item) => item.event.txHash),
+            ),
+          catch: () => new IndexerError({ reason: "RPC getTransactionReceipt failed", chainId }),
+        }).pipe(Effect.catch(() => Effect.succeed(new Map<string, ReceiptGas>())))
 
         const poolById = new Map<string, Pool | null>()
         const pendingPools = new Map<string, PoolUpsertInput>()
         const pendingUsers = new Set<string>()
         const swaps: RecordSwapInput[] = []
         const liquidityInserts: LiquidityInsertInput[] = []
+        const observations: PoolObservation[] = []
 
         for (const item of parsed) {
           const blockTimestamp = timestampByBlock.get(item.block) ?? 0
           if (item.kind === "v3") {
-            liquidityInserts.push(v3LiquidityInsert(chainId, item.event, blockTimestamp))
+            liquidityInserts.push(
+              v3LiquidityInsert(chainId, item.event, blockTimestamp, gasByTxHash.get(item.event.txHash)),
+            )
+            continue
+          }
+          if (item.kind === "v3_swap") {
+            // Observation only: v3 pool addresses have no pools row, so a
+            // transactions row would reference a missing FK target. The tick
+            // series (with signed amounts) is what profitability needs.
+            observations.push({
+              chainId,
+              protocol: "v3",
+              poolId: item.event.poolId,
+              blockNumber: item.event.blockNumber,
+              blockTimestamp,
+              logIndex: item.event.logIndex,
+              txHash: item.event.txHash,
+              sourceEvent: "swap",
+              tick: item.event.tick,
+              sqrtPriceX96: item.event.sqrtPriceX96,
+              liquidity: item.event.liquidity,
+              fee: null,
+              amount0: item.event.amount0.toString(),
+              amount1: item.event.amount1.toString(),
+            })
             continue
           }
           const event = item.event
@@ -300,6 +354,22 @@ const makeIndexerService = (chains: readonly IndexerChainConfig[]) =>
               }
               pendingPools.set(event.poolId, input)
               poolById.set(event.poolId, { ...input, createdAt: 0, updatedAt: 0 })
+              observations.push({
+                chainId,
+                protocol: "v4",
+                poolId: event.poolId,
+                blockNumber: event.blockNumber,
+                blockTimestamp,
+                logIndex: event.logIndex,
+                txHash: event.txHash,
+                sourceEvent: "initialize",
+                tick: event.tick,
+                sqrtPriceX96: event.sqrtPriceX96,
+                liquidity: "0",
+                fee: event.fee,
+                amount0: null,
+                amount1: null,
+              })
               break
             }
             case "swap": {
@@ -342,6 +412,23 @@ const makeIndexerService = (chains: readonly IndexerChainConfig[]) =>
               // D1 enforces FKs: the swap's user must exist, and pool_id may only
               // reference a persisted pool (a swap indexed before its Initialize).
               pendingUsers.add(event.sender)
+              observations.push({
+                chainId,
+                protocol: "v4",
+                poolId: event.poolId,
+                blockNumber: event.blockNumber,
+                blockTimestamp,
+                logIndex: event.logIndex,
+                txHash: event.txHash,
+                sourceEvent: "swap",
+                tick: event.tick,
+                sqrtPriceX96: event.sqrtPriceX96,
+                liquidity: event.liquidity,
+                fee: event.fee,
+                amount0: event.amount0.toString(),
+                amount1: event.amount1.toString(),
+              })
+              const swapGas = gasByTxHash.get(event.txHash)
               swaps.push({
                 chainId,
                 txHash: event.txHash,
@@ -351,10 +438,14 @@ const makeIndexerService = (chains: readonly IndexerChainConfig[]) =>
                 amountUsd: null,
                 blockNumber: event.blockNumber,
                 blockTimestamp,
+                gasUsed: swapGas?.gasUsed ?? null,
+                gasPrice: swapGas?.gasPrice ?? null,
+                gasCostWei: swapGas?.gasCostWei ?? null,
               })
               break
             }
-            case "modify_liquidity":
+            case "modify_liquidity": {
+              const mlGas = gasByTxHash.get(event.txHash)
               liquidityInserts.push({
                 chainId,
                 protocol: "v4",
@@ -369,10 +460,40 @@ const makeIndexerService = (chains: readonly IndexerChainConfig[]) =>
                 tickLower: event.tickLower,
                 tickUpper: event.tickUpper,
                 liquidityDelta: event.liquidityDelta.toString(),
+                // The v4 ModifyLiquidity event carries no token amounts and
+                // no fees paid — left NULL, never estimated (see migration 0012).
                 amount0: null,
                 amount1: null,
+                gasUsed: mlGas?.gasUsed ?? null,
+                gasPrice: mlGas?.gasPrice ?? null,
+                gasCostWei: mlGas?.gasCostWei ?? null,
               })
               break
+            }
+            case "donate": {
+              const donateGas = gasByTxHash.get(event.txHash)
+              liquidityInserts.push({
+                chainId,
+                protocol: "v4",
+                eventType: "donate",
+                txHash: event.txHash,
+                logIndex: event.logIndex,
+                blockNumber: event.blockNumber,
+                blockTimestamp,
+                poolId: event.poolId,
+                tokenId: null,
+                ownerAddress: event.sender,
+                tickLower: null,
+                tickUpper: null,
+                liquidityDelta: null,
+                amount0: event.amount0.toString(),
+                amount1: event.amount1.toString(),
+                gasUsed: donateGas?.gasUsed ?? null,
+                gasPrice: donateGas?.gasPrice ?? null,
+                gasCostWei: donateGas?.gasCostWei ?? null,
+              })
+              break
+            }
           }
         }
 
@@ -389,6 +510,10 @@ const makeIndexerService = (chains: readonly IndexerChainConfig[]) =>
           concurrency: 8,
           discard: true,
         })
+        // Batched multi-row insert (6 rows/statement, D1's 100-parameter
+        // limit) keeps swap-heavy batches near the statement budget; rows
+        // are FK-free (v3 keyed by address).
+        yield* insertPoolObservations(observations)
         return parsed.length
       }).pipe(
         Effect.provideService(SqlClient.SqlClient, sql),
