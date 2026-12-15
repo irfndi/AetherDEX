@@ -257,7 +257,7 @@ export function LiquidityForm({ pool, token0, token1 }: LiquidityFormProps) {
 
         <form onSubmit={submit} noValidate className="space-y-4">
           <fieldset>
-            <legend className="label-text mb-2 block text-sm font-medium">Pool protocol</legend>
+            <legend className="mb-2 block text-sm font-medium">Pool protocol</legend>
             <div className="join mb-4 w-full">
               {LIQUIDITY_PROTOCOLS.map((protocol: LiquidityProtocol) => (
                 <button
@@ -278,7 +278,7 @@ export function LiquidityForm({ pool, token0, token1 }: LiquidityFormProps) {
           </fieldset>
 
           <fieldset>
-            <legend className="label-text mb-2 block text-sm font-medium">Deposit from</legend>
+            <legend className="mb-2 block text-sm font-medium">Deposit from</legend>
             <div className="join w-full">
               {(["token0", "token1"] as const).map((side: LiquiditySide) => {
                 const token = side === "token0" ? token0 : token1
@@ -311,7 +311,7 @@ export function LiquidityForm({ pool, token0, token1 }: LiquidityFormProps) {
 
           <div>
             <div className="mb-2 flex items-center justify-between">
-              <span className="label-text text-sm font-medium">Price range</span>
+              <span className="text-sm font-medium">Price range</span>
               <span className="text-xs text-base-content/60">Tick spacing: {pool.tickSpacing}</span>
             </div>
             <RangeSelector
