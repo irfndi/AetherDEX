@@ -16,19 +16,19 @@ AetherDEX should feel like a calm professional command center for liquidity deci
 
 The semantic theme is implemented through DaisyUI tokens so every route inherits the same visual language.
 
-| Token | Value | Use |
-| --- | --- | --- |
-| `base-100` | `#08090a` | application canvas |
-| `base-200` | `#0f1011` | cards and navigation |
-| `base-300` | `#191a1b` | elevated controls and borders |
-| `base-content` | `#f7f8f8` | primary text |
-| secondary text | `#d0d6e0` | supporting copy |
-| muted text | `#8a8f98` | labels and metadata |
-| subtle text | `#62666d` | hints and disabled copy |
-| primary | `#a5b4fc` | focused actions and selected state |
-| success | `#22c55e` | healthy/confirmed state |
-| warning | `#f59e0b` | attention state |
-| error | `#ef4444` | rejected/failed state |
+| Token          | Value     | Use                                |
+| -------------- | --------- | ---------------------------------- |
+| `base-100`     | `#08090a` | application canvas                 |
+| `base-200`     | `#0f1011` | cards and navigation               |
+| `base-300`     | `#191a1b` | elevated controls and borders      |
+| `base-content` | `#f7f8f8` | primary text                       |
+| secondary text | `#d0d6e0` | supporting copy                    |
+| muted text     | `#8a8f98` | labels and metadata                |
+| subtle text    | `#62666d` | hints and disabled copy            |
+| primary        | `#a5b4fc` | focused actions and selected state |
+| success        | `#22c55e` | healthy/confirmed state            |
+| warning        | `#f59e0b` | attention state                    |
+| error          | `#ef4444` | rejected/failed state              |
 
 Borders are low-contrast white overlays. Shadows are used sparingly; hierarchy comes from tonal elevation. Accent color is never used as a page wash. Primary controls use near-black text on the lifted indigo to preserve normal-text contrast.
 
