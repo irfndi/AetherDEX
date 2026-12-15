@@ -144,7 +144,11 @@ export function TpSlOrdersList({
                   {STATUS_LABELS[status] ?? status}
                 </span>
                 <span className="text-xs text-base-content/60">
-                  {order.zeroForOne ? "Token 0 → Token 1" : "Token 1 → Token 0"}
+                  {isSelectedPool && tokenIn && tokenOut
+                    ? `${tokenIn.symbol} → ${tokenOut.symbol}`
+                    : order.zeroForOne
+                      ? "Token 0 → Token 1"
+                      : "Token 1 → Token 0"}
                   {order.onchainOrderId ? ` · on-chain #${order.onchainOrderId}` : " · no on-chain id"}
                 </span>
                 {status === "pending" ? (
@@ -169,6 +173,31 @@ export function TpSlOrdersList({
                 TWAP {order.twapWindow}s · slippage {order.slippageBps} bps · deadline {formatDate(order.deadline)} ·
                 created {formatDate(order.createdAt)}
               </p>
+              {status === "executed" ? (
+                <p className="mt-1 text-xs text-base-content/70">
+                  Executed {order.executedAt !== null ? formatDate(order.executedAt) : "(date not recorded)"}
+                  {order.executionTxHash ? (
+                    <>
+                      {" "}
+                      · tx <span className="break-all font-mono">{order.executionTxHash}</span>
+                    </>
+                  ) : null}
+                  {order.executionAmountOut !== null ? (
+                    <>
+                      {" "}
+                      · received{" "}
+                      {isSelectedPool && tokenOut
+                        ? `${formatTpSlAmount(order.executionAmountOut, tokenOut.decimals)} ${tokenOut.symbol}`
+                        : `${order.executionAmountOut} (raw)`}
+                    </>
+                  ) : null}
+                </p>
+              ) : null}
+              {isCancelling ? (
+                <p className="mt-2 text-xs text-base-content/70" role="status">
+                  Cancelling order #{order.id}… keep this page open until the transaction confirms.
+                </p>
+              ) : null}
               {isConfirming ? (
                 <div className="mt-3 rounded-box border border-error/40 bg-error/5 p-3" role="alert">
                   <p className="text-sm">

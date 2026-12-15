@@ -16,5 +16,8 @@ export function useTpSlOrders(address: string | undefined) {
     queryFn: ({ signal }) => listTpSlOrdersByUser(address as string, signal),
     enabled: Boolean(address),
     staleTime: 30_000,
+    // Order status changes when the keeper executes or expires an order, a
+    // transition this client only learns about from the index.
+    refetchInterval: 30_000,
   })
 }

@@ -112,6 +112,28 @@ describe("RangeSelector", () => {
     expect(screen.getByText("Lower 0")).toBeDefined()
   })
 
+  it("labels whether the current tick is inside the selected range and its width", () => {
+    render(
+      <RangeSelector
+        currentTick={0}
+        tickSpacing={60}
+        lowerTick={-600}
+        upperTick={600}
+        token0Decimals={18}
+        token1Decimals={18}
+        onChange={vi.fn()}
+      />,
+    )
+    expect(screen.getByText("In range")).toBeDefined()
+    expect(screen.getByText(/Range width/)).toBeDefined()
+    expect(screen.getByText(/Current 0 · 1/)).toBeDefined()
+  })
+
+  it("labels an out-of-range current tick instead of implying the position earns fees", () => {
+    render(<RangeSelector currentTick={2000} tickSpacing={60} lowerTick={-600} upperTick={600} onChange={vi.fn()} />)
+    expect(screen.getByText("Above range")).toBeDefined()
+  })
+
   it("aligns the selection overlay with the input track insets at the window edges", () => {
     const { container } = render(
       <RangeSelector currentTick={0} tickSpacing={60} lowerTick={-1440} upperTick={1440} onChange={vi.fn()} />,

@@ -122,6 +122,22 @@ export function validateRebalanceForm(values: RebalanceFormValues, tickSpacing: 
   return { valid: Object.keys(errors).length === 0, errors }
 }
 
+const REBALANCE_FIELD_ORDER: readonly RebalanceField[] = ["lowerTick", "upperTick", "slippage", "deadline"]
+
+/**
+ * First validation message in form order, for a single "why is the submit
+ * disabled" line next to the button. Field-level errors still render under
+ * each input; this only names the first blocker so a disabled button never
+ * looks arbitrary.
+ */
+export function firstRebalanceValidationError(validation: RebalanceValidation): string | null {
+  for (const field of REBALANCE_FIELD_ORDER) {
+    const message = validation.errors[field]
+    if (message) return message
+  }
+  return null
+}
+
 export function buildRebalanceIntent(position: RebalancePosition, values: RebalanceFormValues): RebalanceIntent | null {
   const validation = validateRebalanceForm(values, position.tickSpacing)
   if (!validation.valid) return null

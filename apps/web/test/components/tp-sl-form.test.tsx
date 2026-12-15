@@ -1,7 +1,12 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
-import { describe, expect, it, vi } from "vitest"
+import { beforeEach, describe, expect, it, vi } from "vitest"
 import { TpSlCreateForm } from "../../src/components/tpsl/TpSlCreateForm"
+import { useTokenBalance } from "../../src/hooks/useTokenBalance"
 import type { TpSlFormValues } from "../../src/lib/tp-sl"
+
+vi.mock("../../src/hooks/useTokenBalance", () => ({
+  useTokenBalance: vi.fn(() => ({ status: "unavailable" })),
+}))
 
 const WETH = { address: "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2", symbol: "WETH", decimals: 18 }
 const USDC = { address: "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48", symbol: "USDC", decimals: 6 }
@@ -45,6 +50,10 @@ function fillValidForm() {
   fireEvent.change(screen.getByLabelText(/Amount in/), { target: { value: "1.5" } })
   fireEvent.change(screen.getByLabelText(/Minimum amount out/), { target: { value: "4000.25" } })
 }
+
+beforeEach(() => {
+  vi.mocked(useTokenBalance).mockReturnValue({ status: "unavailable" })
+})
 
 describe("TpSlCreateForm", () => {
   it("blocks creation and explains why when the TPSL contract is not configured (zero-address env trap)", () => {
@@ -103,6 +112,24 @@ describe("TpSlCreateForm", () => {
     fireEvent.click(screen.getByRole("button", { name: /Create TP\/SL order/ }))
     expect(await screen.findByText(/User rejected the transaction/)).toBeDefined()
     expect(screen.queryByText(/Order #\d+ created/)).toBeNull()
+  })
+
+  it("names the sign-in blocker next to the disabled submit button", () => {
+    renderForm({ isAuthenticated: false })
+    expect(screen.getByText("Sign in before creating an order.")).toBeDefined()
+  })
+
+  it("warns when the amount exceeds the wallet balance the keeper will pull", () => {
+    vi.mocked(useTokenBalance).mockReturnValue({
+      status: "ready",
+      formatted: "1",
+      rawValue: 1_000_000_000_000_000_000n,
+      decimals: 18,
+    })
+    renderForm()
+    fillValidForm()
+    expect(screen.getByText(/Wallet balance: 1 WETH/)).toBeDefined()
+    expect(screen.getByText(/Amount in exceeds your current WETH balance/)).toBeDefined()
   })
 
   it("offers registration retry when given a stranded on-chain creation", async () => {

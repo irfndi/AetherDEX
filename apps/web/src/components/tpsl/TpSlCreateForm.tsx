@@ -1,4 +1,6 @@
 import { type FormEvent, useMemo, useState } from "react"
+import { parseUnits } from "viem"
+import { useTokenBalance } from "../../hooks/useTokenBalance"
 import {
   describeTpSlTriggerCondition,
   evaluateTpSlTrigger,
@@ -71,6 +73,18 @@ export function TpSlCreateForm({
   const tokenInSymbol = values.zeroForOne ? symbol0 : symbol1
   const tokenOutSymbol = values.zeroForOne ? symbol1 : symbol0
   const poolDataUnavailable = pool === null || token0 === null || token1 === null
+  const tokenInContext = values.zeroForOne ? token0 : token1
+  const tokenInBalance = useTokenBalance(tokenInContext)
+  const amountInExceedsBalance = useMemo(() => {
+    if (tokenInBalance.status !== "ready" || tokenInBalance.rawValue === undefined || tokenInContext === null) {
+      return false
+    }
+    try {
+      return parseUnits(values.amountIn.trim(), tokenInContext.decimals) > tokenInBalance.rawValue
+    } catch {
+      return false
+    }
+  }, [tokenInBalance, tokenInContext, values.amountIn])
 
   const validation = useMemo(
     () =>
@@ -148,6 +162,17 @@ export function TpSlCreateForm({
   }
 
   const submitDisabled = pending || poolDataUnavailable || tpslAddress === null || !isAuthenticated || authLoading
+  const submitDisabledReason = pending
+    ? null
+    : tpslAddress === null
+      ? "Creation is unavailable until the AetherTPSL contract is configured for this deployment."
+      : poolDataUnavailable
+        ? "Pool and token data is still loading, so the order cannot be built safely yet."
+        : authLoading
+          ? "Checking your sign-in status."
+          : !isAuthenticated
+            ? "Sign in before creating an order."
+            : null
 
   return (
     <form className="space-y-4" onSubmit={handleSubmit} noValidate>
@@ -288,10 +313,32 @@ export function TpSlCreateForm({
           onChange={(event) => updateValue("deadlineSeconds", event.target.value)}
         />
       </div>
+      {tokenInBalance.status === "ready" ? (
+        <p className="text-xs text-base-content/60" role="status">
+          Wallet balance: {tokenInBalance.formatted ?? "0"} {tokenInSymbol}
+        </p>
+      ) : tokenInBalance.status === "loading" ? (
+        <p className="text-xs text-base-content/60" role="status">
+          Wallet balance: loading…
+        </p>
+      ) : tokenInBalance.status === "error" ? (
+        <p className="text-xs text-base-content/60" role="status">
+          Wallet balance could not be loaded. The keeper still needs enough {tokenInSymbol} and an allowance at
+          execution time.
+        </p>
+      ) : null}
+      {amountInExceedsBalance ? (
+        <p className="alert alert-warning items-start text-sm" role="alert">
+          <span>
+            Amount in exceeds your current {tokenInSymbol} balance. The keeper pulls this amount at execution, so fund
+            the wallet or lower the amount before the trigger fires.
+          </span>
+        </p>
+      ) : null}
       <p className="text-xs text-base-content/60">
         Trigger prices are entered as a human {symbol1}-per-{symbol0} price and converted to the contract&apos;s
-        raw-ratio X18 using each token&apos;s decimals. Slippage is capped by the contract at 500 bps (5%); execution
-        also enforces your minimum amount out on-chain.
+        raw-ratio X18 using each token&apos;s decimals. Slippage is stored on the order and capped by the contract at
+        500 bps (5%); execution also enforces your minimum amount out on-chain, which is the binding guard.
       </p>
 
       {authError ? (
@@ -333,6 +380,11 @@ export function TpSlCreateForm({
         <Button type="button" variant="secondary" fullWidth onClick={onSignIn}>
           Sign in to create orders
         </Button>
+      ) : null}
+      {submitDisabledReason ? (
+        <p className="text-xs text-base-content/60" role="status">
+          {submitDisabledReason}
+        </p>
       ) : null}
       <Button type="submit" fullWidth loading={pending} disabled={submitDisabled}>
         {pending ? "Creating order…" : "Create TP/SL order"}

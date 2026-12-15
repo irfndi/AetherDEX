@@ -7,6 +7,8 @@ import {
   formatGroupedInteger,
   formatRawTokenAmount,
   formatTickPrice,
+  formatTickRangeWidth,
+  getRangeStatus,
   type LiquidityFormValues,
   mountainWindowTicks,
   tickToPrice,
@@ -278,6 +280,27 @@ describe("tick price formatting", () => {
     expect(tickToPrice(0, -1, 18)).toBeNull()
     expect(tickToPrice(0, 18, 1.5)).toBeNull()
     expect(formatTickPrice(0, -1, 18)).toBeNull()
+  })
+})
+
+describe("range status and width", () => {
+  it("classifies the current tick against [lower, upper) without guessing", () => {
+    expect(getRangeStatus(0, -600, 600)).toBe("in_range")
+    expect(getRangeStatus(-600, -600, 600)).toBe("in_range")
+    expect(getRangeStatus(600, -600, 600)).toBe("above_range")
+    expect(getRangeStatus(-601, -600, 600)).toBe("below_range")
+    expect(getRangeStatus(null, -600, 600)).toBe("unknown")
+    expect(getRangeStatus(undefined, -600, 600)).toBe("unknown")
+    expect(getRangeStatus(0, 600, -600)).toBe("unknown")
+  })
+
+  it("formats the price width between range bounds", () => {
+    // 1.0001^6931 is roughly 2, so ticks 0 to 6931 span roughly +100%.
+    const width = formatTickRangeWidth(0, 6931, 18, 18)
+    expect(width).not.toBeNull()
+    expect(Number((width ?? "").replace("%", "").replace("+", ""))).toBeGreaterThan(99)
+    expect(formatTickRangeWidth(0, 0, 18, 18)).toBe("+0%")
+    expect(formatTickRangeWidth(0, 600, -1, 18)).toBeNull()
   })
 })
 

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest"
 import {
   buildRebalanceIntent,
   buildRebalanceManagerCall,
+  firstRebalanceValidationError,
   type RebalanceFormValues,
   type RebalancePosition,
   validateRebalanceForm,
@@ -95,6 +96,12 @@ describe("rebalance intent helpers", () => {
         reason: "manager-router-not-configured",
       },
     })
+  })
+
+  it("names the first blocker in form order for the disabled-reason line", () => {
+    const invalid = validateRebalanceForm({ ...validValues, lowerTick: "-121", slippage: "6" }, position.tickSpacing)
+    expect(firstRebalanceValidationError(invalid)).toBe("Use a multiple of 60.")
+    expect(firstRebalanceValidationError(validateRebalanceForm(validValues, position.tickSpacing))).toBeNull()
   })
 
   it("does not build an intent for an invalid range", () => {

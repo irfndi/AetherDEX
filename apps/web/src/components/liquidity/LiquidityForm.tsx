@@ -1,12 +1,14 @@
 import { type FormEvent, useCallback, useEffect, useMemo, useState } from "react"
 import { encodeFunctionData, getAddress, isAddress, parseUnits } from "viem"
 import { useAccount, useChainId, usePublicClient, useSwitchChain, useWalletClient } from "wagmi"
+import { useTokenBalance } from "../../hooks/useTokenBalance"
 import { API_URL } from "../../lib/api"
 import {
   buildLiquidityRequest,
   describeLiquidityError,
   fetchLiquidityDistribution,
   formatGroupedInteger,
+  formatTickPrice,
   LIQUIDITY_PROTOCOLS,
   type LiquidityFormValues,
   type LiquidityProtocol,
@@ -184,6 +186,28 @@ export function LiquidityForm({ pool, token0, token1 }: LiquidityFormProps) {
     [values.amount, selectedDecimals],
   )
   const feeSymbolSuffix = selectedToken ? ` ${selectedToken.symbol}` : ""
+  // Real wallet balance for the deposit token: honest loading/error states,
+  // never a fabricated zero. Used for the MAX shortcut and an insufficient
+  // funds warning before the wallet is asked to sign.
+  const selectedBalance = useTokenBalance(selectedToken)
+  const amountExceedsBalance = useMemo(() => {
+    if (selectedBalance.status !== "ready" || selectedBalance.rawValue === undefined || selectedDecimals === null) {
+      return false
+    }
+    try {
+      return parseUnits(values.amount.trim(), selectedDecimals) > selectedBalance.rawValue
+    } catch {
+      return false
+    }
+  }, [selectedBalance, selectedDecimals, values.amount])
+  const lowerPrice =
+    token0 && token1
+      ? formatTickPrice(parseTick(values.lowerTick, pool.currentTick), token0.decimals, token1.decimals)
+      : null
+  const upperPrice =
+    token0 && token1
+      ? formatTickPrice(parseTick(values.upperTick, pool.currentTick), token0.decimals, token1.decimals)
+      : null
 
   // Stable identity so the memoized RangeSelector doesn't re-render (and
   // rebuild its depth bars) on unrelated form keystrokes.
@@ -207,6 +231,12 @@ export function LiquidityForm({ pool, token0, token1 }: LiquidityFormProps) {
     }
     if (isWrongChain) {
       setErrorMessage(`This pool is on chain ${CHAIN_ID}; switch your wallet network before continuing.`)
+      return
+    }
+    if (amountExceedsBalance) {
+      setErrorMessage(
+        `This amount exceeds your ${selectedToken?.symbol ?? "wallet"} balance. Lower the amount or fund the wallet first.`,
+      )
       return
     }
 
@@ -345,8 +375,9 @@ export function LiquidityForm({ pool, token0, token1 }: LiquidityFormProps) {
               ))}
             </div>
             <p className="mb-4 text-xs text-base-content/60">
-              V3 uses the position NFT manager; V4 uses the Aether position manager. Both remain execution-gated until
-              their deployed addresses and protected submission route are configured.
+              {values.protocol === "v4"
+                ? "V4 deposits execute through the Aether router when it is configured. The 0.1% entry fee below applies to v4 deposits."
+                : "V3 single-sided deposits use the v3 zap executor and charge the same 0.1% entry fee. V3 execution stays gated on this form until its position manager route is configured, so submitting only prepares the intent shown below."}
             </p>
           </fieldset>
 
@@ -381,6 +412,34 @@ export function LiquidityForm({ pool, token0, token1 }: LiquidityFormProps) {
             {...(errors.amount ? { error: errors.amount } : {})}
             onChange={(event) => updateValue("amount", event.target.value)}
           />
+          {isConnected ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-base-content/60">
+              <span role="status">
+                {selectedBalance.status === "ready"
+                  ? `Balance: ${selectedBalance.formatted ?? "0"} ${selectedToken?.symbol ?? ""}`
+                  : selectedBalance.status === "loading"
+                    ? "Balance: loading…"
+                    : selectedBalance.status === "error"
+                      ? "Balance could not be loaded from your wallet."
+                      : "Balance unavailable."}
+              </span>
+              {selectedBalance.status === "ready" && selectedBalance.formatted ? (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-xs"
+                  aria-label={`Use full ${selectedToken?.symbol ?? "token"} balance`}
+                  onClick={() => updateValue("amount", selectedBalance.formatted ?? "")}
+                >
+                  MAX
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+          {amountExceedsBalance ? (
+            <p className="text-xs text-error" role="alert">
+              This amount exceeds your {selectedToken?.symbol ?? ""} balance.
+            </p>
+          ) : null}
 
           <div>
             <div className="mb-2 flex items-center justify-between">
@@ -451,10 +510,33 @@ export function LiquidityForm({ pool, token0, token1 }: LiquidityFormProps) {
                 {values.lowerTick || "—"} to {values.upperTick || "—"}
               </span>
             </div>
+            {lowerPrice !== null && upperPrice !== null ? (
+              <div className="mt-2 flex justify-between gap-3">
+                <span>
+                  Range prices ({token1?.symbol ?? "token1"} per {token0?.symbol ?? "token0"})
+                </span>
+                <span className="font-mono">
+                  {lowerPrice} to {upperPrice}
+                </span>
+              </div>
+            ) : null}
+            <div className="mt-2 flex justify-between gap-3">
+              <span>Pool fee (to LPs)</span>
+              <span className="font-mono text-base-content">{(pool.fee / 10_000).toFixed(2)}%</span>
+            </div>
             <div className="mt-2 flex justify-between gap-3">
               <span>Other side</span>
-              <span>{otherToken?.symbol ?? "Token unavailable"} calculated at execution</span>
+              <span>{otherToken?.symbol ?? "Token unavailable"} calculated at execution from the pool quote</span>
             </div>
+            <ol className="mt-3 list-decimal space-y-1 pl-5">
+              <li>Review the range and amount above.</li>
+              <li>Approve {selectedToken?.symbol ?? "the deposit token"} for the router if your allowance is short.</li>
+              <li>
+                {values.protocol === "v3"
+                  ? "Review the gated v3 intent. No transaction is sent from this form yet."
+                  : "Confirm the deposit transaction in your wallet."}
+              </li>
+            </ol>
             <div className="my-3 border-t border-base-300" aria-hidden="true" />
             <div className="flex justify-between gap-3">
               <span>{`Protocol fee (${PROTOCOL_FEE_PERCENT_LABEL})`}</span>
@@ -507,18 +589,32 @@ export function LiquidityForm({ pool, token0, token1 }: LiquidityFormProps) {
             </p>
           ) : null}
 
+          {/* Connected but invalid stays enabled so a submit attempt can
+              surface the field errors; the reason line names the blocker
+              instead of a silently dead button. */}
+          {isConnected && !preparing && !request && !isWrongChain && !validation.valid && submitted ? (
+            <p className="text-xs text-error" role="status">
+              Fix the highlighted fields before depositing.
+            </p>
+          ) : isConnected && amountExceedsBalance ? (
+            <p className="text-xs text-error" role="status">
+              Lower the amount to your wallet balance before depositing.
+            </p>
+          ) : null}
           <Button
             type="submit"
             variant="primary"
             fullWidth
-            disabled={isConnected && (!validation.valid || request !== null || preparing || isWrongChain)}
+            disabled={isConnected && (request !== null || preparing || isWrongChain)}
           >
             {preparing
               ? "Preparing transaction…"
               : request
-                ? "Transaction submitted"
+                ? values.protocol === "v3"
+                  ? "Execution gated"
+                  : "Transaction submitted"
                 : isConnected
-                  ? "Add liquidity privately"
+                  ? "Add liquidity"
                   : "Connect wallet to continue"}
           </Button>
         </form>

@@ -277,6 +277,52 @@ export function formatTickPrice(tick: number, token0Decimals: number, token1Deci
   return String(Number(price.toPrecision(6)))
 }
 
+export type RangeStatus = "in_range" | "below_range" | "above_range" | "unknown"
+
+/**
+ * Where the current tick sits relative to a position range. Uniswap treats a
+ * position as active for ticks in [lower, upper), so the upper tick itself is
+ * already out of range. A missing current tick (index lag or a pool that was
+ * never joined) is "unknown", never guessed as in range.
+ */
+export function getRangeStatus(
+  currentTick: number | null | undefined,
+  lowerTick: number,
+  upperTick: number,
+): RangeStatus {
+  if (currentTick === null || currentTick === undefined || !Number.isSafeInteger(currentTick)) return "unknown"
+  if (!Number.isSafeInteger(lowerTick) || !Number.isSafeInteger(upperTick) || lowerTick >= upperTick) return "unknown"
+  if (currentTick < lowerTick) return "below_range"
+  if (currentTick >= upperTick) return "above_range"
+  return "in_range"
+}
+
+export const RANGE_STATUS_LABELS: Record<RangeStatus, string> = {
+  in_range: "In range",
+  below_range: "Below range",
+  above_range: "Above range",
+  unknown: "Range status unknown",
+}
+
+/**
+ * Width of a tick range as a percentage price move from the lower price to
+ * the upper price (e.g. ticks ±6931 at equal decimals is roughly +100%).
+ * Display-only float math on tickToPrice; null when either price is invalid.
+ */
+export function formatTickRangeWidth(
+  lowerTick: number,
+  upperTick: number,
+  token0Decimals: number,
+  token1Decimals: number,
+): string | null {
+  const lowerPrice = tickToPrice(lowerTick, token0Decimals, token1Decimals)
+  const upperPrice = tickToPrice(upperTick, token0Decimals, token1Decimals)
+  if (lowerPrice === null || upperPrice === null || lowerPrice <= 0) return null
+  const widthPercent = (upperPrice / lowerPrice - 1) * 100
+  if (!Number.isFinite(widthPercent) || widthPercent < 0) return null
+  return `+${String(Number(widthPercent.toPrecision(4)))}%`
+}
+
 /**
  * User-facing liquidity error copy: wallet rejections and quote-transport
  * failures get plain-language explanations; actionable messages (missing

@@ -7,6 +7,7 @@ import { Button } from "../components/ui/Button"
 import { Card, CardBody } from "../components/ui/Card"
 import { Stat } from "../components/ui/Stat"
 import { fetchPoolById, fetchTokenByAddress } from "../lib/api"
+import { formatGroupedInteger } from "../lib/liquidity"
 
 export const Route = createFileRoute("/pools/$poolId")({
   component: PoolDetailPage,
@@ -54,8 +55,9 @@ function PoolDetailPage() {
 
   if (loading) {
     return (
-      <div className="mx-auto flex justify-center py-8">
-        <span className="loading loading-spinner loading-lg" />
+      <div className="mx-auto flex flex-col items-center gap-3 py-8" role="status">
+        <span className="loading loading-spinner loading-lg text-primary" aria-hidden="true" />
+        <p className="text-sm text-base-content/60">Loading pool…</p>
       </div>
     )
   }
@@ -65,7 +67,7 @@ function PoolDetailPage() {
       <div className="mx-auto max-w-6xl py-8">
         <Card>
           <CardBody>
-            <p className="py-8 text-center">{error}</p>
+            <p className="py-8 text-center">{error}. The pool index could not be loaded right now.</p>
             <div className="flex justify-center gap-2">
               <Button variant="primary" size="sm" onClick={() => poolQuery.refetch()}>
                 Retry
@@ -97,33 +99,50 @@ function PoolDetailPage() {
     )
   }
 
+  const pairLabel = `${token0?.symbol ?? shortAddress(pool.token0Address)} / ${token1?.symbol ?? shortAddress(pool.token1Address)}`
+
   return (
     <div className="mx-auto max-w-6xl py-8">
       <div className="mb-6">
         <Link
           to="/pools"
           search={{ sortBy: "tvl", filterToken: "" }}
-          className="inline-flex items-center gap-1 text-sm text-base-content/60 transition-colors hover:text-primary"
+          className="inline-flex min-h-11 items-center gap-1 text-sm text-base-content/60 transition-colors hover:text-primary"
         >
           <span aria-hidden="true">←</span> Back to pools
         </Link>
       </div>
 
-      <div className="mb-6 flex flex-wrap items-center gap-3">
-        {token0 ? <TokenChip token={token0} /> : null}
-        <span className="text-2xl text-base-content/40">/</span>
-        {token1 ? <TokenChip token={token1} /> : null}
-        <span className="badge badge-ghost ml-2">{(pool.fee / 10_000).toFixed(2)}% pool fee (to LPs)</span>
+      <div className="mb-6 min-w-0">
+        <h1 className="break-words font-display text-2xl font-medium tracking-tight sm:text-3xl">{pairLabel}</h1>
+        <p className="mt-2 break-all font-mono text-xs text-base-content/60" title={pool.poolId}>
+          Pool {pool.poolId}
+        </p>
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <span className="badge badge-ghost">{(pool.fee / 10_000).toFixed(2)}% pool fee (to LPs)</span>
+          <span className="badge badge-ghost">Tick spacing {pool.tickSpacing}</span>
+          <span className="badge badge-ghost">Current tick {pool.currentTick}</span>
+          {token0 ? <TokenChip token={token0} /> : null}
+          {token1 ? <TokenChip token={token1} /> : null}
+        </div>
       </div>
 
-      <div className="stats stats-horizontal mb-6 bg-transparent">
-        <Stat label="TVL" value={`$${formatUsd(pool.tvlUsd)}`} />
-        <Stat label="Volume 24h" value={`$${formatUsd(pool.volume24hUsd)}`} />
-        <Stat label="Fees 24h" value={`$${formatUsd(pool.fees24hUsd)}`} />
+      <div className="mb-6 grid grid-cols-3 gap-2">
+        <Stat label="TVL (indexed)" value={`$${formatUsd(pool.tvlUsd)}`} />
+        <Stat label="Volume 24h (indexed)" value={`$${formatUsd(pool.volume24hUsd)}`} />
+        <Stat label="Fees 24h (indexed)" value={`$${formatUsd(pool.fees24hUsd)}`} />
       </div>
+      <p className="mb-1 text-xs text-base-content/60">
+        Active liquidity: <span className="font-mono">{formatGroupedInteger(pool.liquidity)}</span> pool units (not
+        USD).
+      </p>
+      <p className="mb-6 -mt-3 text-xs text-base-content/60">
+        Figures come from the Aether index. An indexed $0.00 means no value has been recorded for this pool yet, not a
+        live quote.
+      </p>
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
-        <div className="lg:col-span-2">
+        <div className="order-2 min-w-0 lg:order-1 lg:col-span-2">
           <Card>
             <CardBody>
               <h2 className="card-title mb-4 font-display text-lg font-medium">Chart</h2>
@@ -132,12 +151,16 @@ function PoolDetailPage() {
           </Card>
         </div>
 
-        <div>
+        <div className="order-1 min-w-0 lg:order-2">
           <LiquidityForm pool={pool} token0={token0} token1={token1} />
         </div>
       </div>
     </div>
   )
+}
+
+function shortAddress(address: string): string {
+  return address.length > 12 ? `${address.slice(0, 6)}…${address.slice(-4)}` : address
 }
 
 function formatUsd(value: number): string {
