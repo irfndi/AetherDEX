@@ -1,12 +1,12 @@
 # Feature Integrity — Locked-Scope Journey Audit (main @ c8f70faa4)
 
-| | |
-|---|---|
-| **Status** | Research only — no code changes |
-| **Base** | `main` `c8f70faa4` (deps #338 + foundation cluster merged) |
-| **Date** | 2026-12-14 |
-| **Scope** | Every locked-scope feature in `AGENTS.md:18`: spot swap, visual range, single-sided zap, one-click rebalance, pool creation, PnL/history, real-time charts, token search, wallet connect (SIWE), slippage/MEV, TP/SL + auto-recenter (Phase 2), explorer links |
-| **Method** | Full-journey trace per feature: web route/component → API client → API route/service → contract/chain → tests → error/empty states. Code claims cite `file:line` on main. External claims cite URL + access date 2026-12-14. |
+|            |                                                                                                                                                                                                                                                                |
+| ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Status** | Research only — no code changes                                                                                                                                                                                                                                |
+| **Base**   | `main` `c8f70faa4` (deps #338 + foundation cluster merged)                                                                                                                                                                                                     |
+| **Date**   | 2026-12-14                                                                                                                                                                                                                                                     |
+| **Scope**  | Every locked-scope feature in `AGENTS.md:18`: spot swap, visual range, single-sided zap, one-click rebalance, pool creation, PnL/history, real-time charts, token search, wallet connect (SIWE), slippage/MEV, TP/SL + auto-recenter (Phase 2), explorer links |
+| **Method** | Full-journey trace per feature: web route/component → API client → API route/service → contract/chain → tests → error/empty states. Code claims cite `file:line` on main. External claims cite URL + access date 2026-12-14.                                   |
 
 **Legend:** **FACT** = verified in code at the cited line or fetched primary source.
 **ASSUMPTION** = inference requiring a fork/live test to settle. **RECOMMENDATION** = proposed fix.
@@ -28,21 +28,21 @@ services are dead code with passing tests, and two headline user journeys (sign-
 on main by one-line mismatches that unit-test mocks concealed. **Every feature is either broken, gated, or
 misconfigured-by-default on main; none is incomplete because its contract is missing.**
 
-| Feature | Verdict on main | Worst integrity gap | Severity |
-|---|---|---|---|
-| Spot swap | **BROKEN-BY-DEFAULT** (works only after G5 config) | Legacy 1:1 quote fallback is the default path | S1 |
-| Visual range | **DEGRADED** | Mountain always renders "Pool depth data unavailable" | S2 |
-| Single-sided zap (V4) | **BROKEN-BY-CONSTRUCTION** (ASSUMPTION: fork test) | Fee-blind sizing + zero-salt position collision | S1 |
-| Single-sided zap (V3) | **GATED** (honest) | Builders exist, UI never calls them | S2 |
-| One-click rebalance | **INTENT-ONLY** (honest) | Contract rebalance exists; web never submits | S2 |
-| Pool creation | **INTENT-ONLY** (honest) | Never submits; API price-guard exists unused | S2 |
-| PnL / history | **BROKEN + ABSENT** | Positions endpoint 500s; no USD PnL anywhere | S1 |
-| Real-time charts | **WRONG-CHAIN** | DexScreener always Ethereum; no Robinhood mapping | S2 |
-| Token search | **WORKS except beachhead** | Empty on chain 4663 (no default-list tokens) | S2 |
-| Wallet connect (SIWE) | **BROKEN** | Web GET vs server POST-only nonce; session never hydrated | S1 |
-| Slippage / MEV | **PARTIAL / MISLABELED** | Cap bypassed by web payload; "privately" submits publicly | S1 |
-| TP/SL + auto-recenter | **BACKEND-ONLY, UNIT-BROKEN** | No UI; keeper spot in wrong units; recenter never executes | S1 |
-| Explorer links | **ABSENT** | Zero explorer URLs in the web app | S2 |
+| Feature               | Verdict on main                                    | Worst integrity gap                                        | Severity |
+| --------------------- | -------------------------------------------------- | ---------------------------------------------------------- | -------- |
+| Spot swap             | **BROKEN-BY-DEFAULT** (works only after G5 config) | Legacy 1:1 quote fallback is the default path              | S1       |
+| Visual range          | **DEGRADED**                                       | Mountain always renders "Pool depth data unavailable"      | S2       |
+| Single-sided zap (V4) | **BROKEN-BY-CONSTRUCTION** (ASSUMPTION: fork test) | Fee-blind sizing + zero-salt position collision            | S1       |
+| Single-sided zap (V3) | **GATED** (honest)                                 | Builders exist, UI never calls them                        | S2       |
+| One-click rebalance   | **INTENT-ONLY** (honest)                           | Contract rebalance exists; web never submits               | S2       |
+| Pool creation         | **INTENT-ONLY** (honest)                           | Never submits; API price-guard exists unused               | S2       |
+| PnL / history         | **BROKEN + ABSENT**                                | Positions endpoint 500s; no USD PnL anywhere               | S1       |
+| Real-time charts      | **WRONG-CHAIN**                                    | DexScreener always Ethereum; no Robinhood mapping          | S2       |
+| Token search          | **WORKS except beachhead**                         | Empty on chain 4663 (no default-list tokens)               | S2       |
+| Wallet connect (SIWE) | **BROKEN**                                         | Web GET vs server POST-only nonce; session never hydrated  | S1       |
+| Slippage / MEV        | **PARTIAL / MISLABELED**                           | Cap bypassed by web payload; "privately" submits publicly  | S1       |
+| TP/SL + auto-recenter | **BACKEND-ONLY, UNIT-BROKEN**                      | No UI; keeper spot in wrong units; recenter never executes | S1       |
+| Explorer links        | **ABSENT**                                         | Zero explorer URLs in the web app                          | S2       |
 
 **Severity key:** S1 = money-at-risk (wrong execution, failed protection, custody divergence) or total journey
 breakage. S2 = user-facing breakage/degradation without direct fund loss. S3 = cosmetic/doc drift.
@@ -191,7 +191,7 @@ There is **no API build endpoint for zaps** — the API's only liquidity route i
   `InsufficientCallBalance` when owed > call-scoped balance
   ([AetherRouter.sol:564-573](/Users/irfandi/.t3/worktrees/AetherDEX/t3-38ee3984-5d4d439e92161102/packages/contracts/src/router/AetherRouter.sol:564)).
   **MODEL:** shortfall = 0.001×gross input consumed by the mint; 0.5% default slippage on `minAmount0/1`
-  may absorb the *bounds check* but not the *funding* check. Fork test required to settle — web
+  may absorb the _bounds check_ but not the _funding_ check. Fork test required to settle — web
   `v4-liquidity.test.ts` is fee-blind (no `computeProtocolFee` reference). First step: one fork replay of
   `buildV4SingleSidedCall` output against a live PoolManager.
 - **S2 — Split search consumes the broken quote.** Each of 12 search iterations calls `/quote` (§1): under
@@ -289,7 +289,8 @@ CEI + already-exists guard (re-running at a frontrun price reverts rather than m
 
 **Journey:** `/charts/$tokenAddress` + pool detail → `DexScreenerChart` iframe + `PoolStats` (direct browser
 call to DexScreener API, [PoolStats.tsx:42](/Users/irfandi/.t3/worktrees/AetherDEX/t3-38ee3984-5d4d439e92161102/apps/web/src/components/PoolStats.tsx:42))
-+ `PriceTicker` over `/ws/prices/:tokenAddress`.
+
+- `PriceTicker` over `/ws/prices/:tokenAddress`.
 
 **Gaps**
 
@@ -420,7 +421,7 @@ Contract guarantees are real. Everything around them is broken:
   on-chain spot = `3e9`; discrepancy factor **10¹²** (=10^(dec0−dec1)). For equal-decimal pairs they coincide —
   which is why tests pass. Effect: keeper fires (or never fires) off-chain, then on-chain
   `_validateTrigger` reverts `TriggerNotBreached` or returns skip-false; stop-losses silently never protect
-  (18/6-decimal pairs are the common case). On-chain recheck prevents wrongful *execution* — the failure mode
+  (18/6-decimal pairs are the common case). On-chain recheck prevents wrongful _execution_ — the failure mode
   is non-execution + gas burn, not theft.
 - **S1 — No staleness guard on main.** KV TWAP is read ignoring `updatedAt`
   ([queue-handler.ts:361-374](/Users/irfandi/.t3/worktrees/AetherDEX/t3-38ee3984-5d4d439e92161102/apps/api/src/workers/queue-handler.ts:361));
@@ -477,7 +478,7 @@ money journey; users currently cannot cheaply verify any AetherDEX claim on-chai
 ## 13. Playground (not locked-scope, noted for completeness)
 
 Honest simulation labeling, real allocator math (`lib/playground.ts`). Integrity flaw: when the API is empty
-*or* erroring, it substitutes three **fabricated pools with invented TVL/volume**
+_or_ erroring, it substitutes three **fabricated pools with invented TVL/volume**
 ([playground.tsx:29-81,111-112](/Users/irfandi/.t3/worktrees/AetherDEX/t3-38ee3984-5d4d439e92161102/apps/web/src/routes/playground.tsx:29))
 — disclosed by a warning alert (:185-189) but still $ figures with no basis; an empty-but-healthy DB is
 treated as failure (:111). Paper prices assume equal decimals (:86-91, documented). S3.
@@ -486,12 +487,12 @@ treated as failure (:111). Paper prices assume equal decimals (:86-91, documente
 
 ## Fixed in flight — NOT on main
 
-| PR | Fix | On-main defect it repairs | State |
-|---|---|---|---|
-| [#344](https://github.com/irfndi/AetherDEX/pull/344) `t3/br-api-byte-reduction` | Qualifies `is_active` in `PositionService.listByUser`; adds compression/ETag/compact wire format | §6 positions 500 (author verified on base `8b1299f94`) | OPEN |
-| [#350](https://github.com/irfndi/AetherDEX/pull/350) `t3/siwe-nonce-fetch-post` | Web nonce fetch → POST; test mock now 404s non-POST and asserts method | §9 SIWE GET/POST break | OPEN |
-| [#353](https://github.com/irfndi/AetherDEX/pull/353) `t3/keeper-twap-323` | TWAP freshness (`getLatestObservation` inside window), chain-qualified KV keys, window bounds fail-closed | §11 staleness/unqualified-key gaps | OPEN |
-| [#336](https://github.com/irfndi/AetherDEX/pull/336) `t3/audit-wagmi-viem-wallet-clients` | Title includes "SIWE session hydration" (body not relied on for any claim here) | §9 hydration gap (presumed) | OPEN |
+| PR                                                                                        | Fix                                                                                                       | On-main defect it repairs                              | State |
+| ----------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ | ----- |
+| [#344](https://github.com/irfndi/AetherDEX/pull/344) `t3/br-api-byte-reduction`           | Qualifies `is_active` in `PositionService.listByUser`; adds compression/ETag/compact wire format          | §6 positions 500 (author verified on base `8b1299f94`) | OPEN  |
+| [#350](https://github.com/irfndi/AetherDEX/pull/350) `t3/siwe-nonce-fetch-post`           | Web nonce fetch → POST; test mock now 404s non-POST and asserts method                                    | §9 SIWE GET/POST break                                 | OPEN  |
+| [#353](https://github.com/irfndi/AetherDEX/pull/353) `t3/keeper-twap-323`                 | TWAP freshness (`getLatestObservation` inside window), chain-qualified KV keys, window bounds fail-closed | §11 staleness/unqualified-key gaps                     | OPEN  |
+| [#336](https://github.com/irfndi/AetherDEX/pull/336) `t3/audit-wagmi-viem-wallet-clients` | Title includes "SIWE session hydration" (body not relied on for any claim here)                           | §9 hydration gap (presumed)                            | OPEN  |
 
 Verified via `gh pr view` bodies 2026-12-14. #344/#350 claims above are the PR authors' own verified reports,
 cross-checked against the on-main lines cited in §6/§9. **None of the four should be counted as mainline
@@ -503,29 +504,29 @@ capability until merged.**
 
 Effort: XS ≤½d · S 1–2d · M 3–5d · L 1–2w. Impact = money-at-risk × users affected.
 
-| # | Item | Impact | Effort | Evidence | First concrete step |
-|---|---|---|---|---|---|
-| 1 | Flip quote default to fail-closed: `QUOTE_ENGINE_MODE=v4` (or refuse `auto`+`not_configured` when `STATE_VIEW_ADDRESS` unset in non-dev envs) | S1 | XS | §1; swap.service.ts:246-290; wrangler.jsonc:169 | Env-guard in `swapServiceLayer`: `auto`+unconfigured → 503 `quote_unavailable`, never legacy numbers; add route test |
-| 2 | Fix keeper price units: derive spot from pool slot0 tick (or convert CoinGecko ratio by `10^(dec0−dec1)`), one canonical `priceX18` definition shared API↔contract | S1 | M | §11 bullet 1; cron-handler.ts:368-373; AetherTPSL.sol:434-438 | Write failing equal-decimal-blind test (18/6 pair) against `refreshTopPools`→evaluate seam, then fix conversion + document units in `IAetherHook` |
-| 3 | Merge/land #344 + #350; add method-asserting contract test (web fetch ↔ Hono route table) and real-schema positions test | S1 | XS | §6, §9; position.service.ts:97; useSiweAuth.ts:58 | Land both PRs; add `auth-nonce-method` e2e asserting POST; run listByUser against production migrations |
-| 4 | Hydrate SIWE session on load (init from `readStoredToken`, verify via `GET /auth/me`) | S1 | S | §9; useSiweAuth.ts:43-46,114 | Initialize state lazily from storage + `/me` check; cover reload in hook test |
-| 5 | Zap custody + salt: random per-user salt immediately; migrate web zap to `AetherPositionManager` NFT mint (add zap entrypoint there reusing router swap logic) | S1 | L | §3; v4-liquidity.ts:132; AetherRouter.sol:603-609 | Salt from `keccak256(user,pool,range,nonce)`; fork-test two users same range |
-| 6 | Fee-aware zap sizing: subtract 10bps in `findV4SwapAmount`/`buildV4SingleSidedCall` (search over net) | S1 | S | §3; v4/liquidity.ts:104-115 vs AetherRouter.sol:305-308 | Fork replay harness: encode web call → anvil PoolManager → assert no `InsufficientCallBalance` |
-| 7 | Wire protected submission for user-signed zaps/swaps (sign locally → private `eth_sendRawTransaction`); fix "privately" label until then | S1 | M | §10; protected-submission.ts (0 callers); LiquidityForm.tsx:437 | Route LiquidityForm V4 send through `submitProtectedRawTransaction` behind `VITE_PRIVATE_RPC_URL`; verify Robinhood private endpoint first |
-| 8 | Enforce MEV cap server-side regardless of payload: derive slippage from `quote.minAmountOut/amountOut` in `/build`; reject `minAmountOut==0` in `buildCalldata` | S1 | S | §10, §1; mev-protection.ts:76-81; swap.service.ts:328-350 | Compute implied bps in route; 400 above cap; test with actual web payload |
-| 9 | Robinhood chain config end-to-end: wagmi `defineChain(4663)`, wrangler `CHAIN_ID=4663` envs, CoinGecko `4663:"robinhood"`, DexScreener `4663:"robinhood"`, explorer map | S1 | S | §0.2, §7, §11; wagmi.tsx:7; queue-handler.ts:32-42 | Add chain def + env vars; assert CoinGecko platform via asset-platforms API in test |
-| 10 | Chain-qualify keeper KV keys (`poolSpot:`, `twap:`) — subset of #353; land #353 | S2 | XS | §0.5, §11; cron-handler.ts:377; queue-handler.ts:194 | Land #353 (already implements) |
-| 11 | TP/SL web UI: create (approve+`createOrder`+API register with `creationTxHash`), list, cancel; compute `minAmountOut` from slippageBps at creation | S2 | L | §11 (0 web matches); tp-sl.ts:99-256; AetherTPSL.sol:146-193 | Positions-page tab reusing `validate…` patterns; calldata builder + tests |
-| 12 | Auto-recenter execution path or explicit removal: executor reading `queued` rows with on-chain reconcile (`StateView` tick + NFT owner) before close/remint; policy-create API | S2 | L | §11; queue-handler.ts:603-610; auto-recenter.service.ts:138-146 | Implement `getPendingRebalances` + worker consumer gated on reconcile; add `POST /policies` |
-| 13 | Delete (or verify) `POST /positions`; serve portfolio from reconcile/indexer only | S2 | S | §6; positions.ts:72-143 | Remove route + test that fabricated insert 404s; keep reconcile endpoints |
-| 14 | Range mountain data: indexer tick-depth aggregation endpoint (`GET /pools/:id/depth`) + pass distribution in LiquidityForm | S2 | M | §2; RangeSelector.tsx:48-52 | Aggregate `ModifyLiquidity` events per pool into depth buckets in cron; wire prop |
-| 15 | Real balances: `useBalance`/ERC20 reads in `SwapAmountField`, max button, insufficient-balance guard | S2 | S | §1; SwapAmountField.tsx:27 | wagmi `useReadContract balanceOf` per selected token |
-| 16 | Explorer links everywhere hashes/addresses/poolIds render (chain-aware map incl. 4663 Blockscout) | S2 | S | §12 (0 matches) | `lib/explorer.ts` + link the 4 surfaces |
-| 17 | Indexer TVL/volume/fees computation (or hide $ stats until computed); stop $0.00 presentation | S2 | M | §6; indexer.service.ts:223-239 | Compute from liquidity+prices in cron tick; UI shows "—" when unknown |
-| 18 | Token source for 4663: count live `chainId:4663` in tokens.uniswap.org; owner decision on bridge-token seed vs Uniswap Robinhood list | S2 | S (decision) | §8; token-list.ts:58 | Run count query; bring decision to owner with numbers |
-| 19 | Pool-create: call `/price-guard` before enabling submit; keep intent-only until factory+funding path live | S2 | S | §5; price-guard.ts:69; pools.new.tsx:312-331 | Wire guard query into `canPrepare` |
-| 20 | Kill dead services or wire them: delete `VerificationService`/`KeeperService.tick`/`evaluateVolatility|CapPressure` stubs, or make Cron use them; add `AetherTPSL` to `Deploy.s.sol` | S3 | S | §0.4, §11; verification.service.ts:189-198; Deploy.s.sol (0 TPSL) | Delete + adjust tests, or wire `VerificationService.verifyPosition` into queue evaluate; add TPSL deploy step |
-| 21 | Docs sync: AGENTS.md TWAP/fee-status lines; footer "bps on-chain" vagueness (`__root.tsx:66`) | S3 | XS | §0.6; AGENTS.md:19,23 | Edit lines to match landed G2.5 + Phase-4-removed-setter reality |
+| #   | Item                                                                                                                                                                           | Impact                                                                    | Effort       | Evidence                                                        | First concrete step                                                                                                                               |
+| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------- | ------------ | --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | Flip quote default to fail-closed: `QUOTE_ENGINE_MODE=v4` (or refuse `auto`+`not_configured` when `STATE_VIEW_ADDRESS` unset in non-dev envs)                                  | S1                                                                        | XS           | §1; swap.service.ts:246-290; wrangler.jsonc:169                 | Env-guard in `swapServiceLayer`: `auto`+unconfigured → 503 `quote_unavailable`, never legacy numbers; add route test                              |
+| 2   | Fix keeper price units: derive spot from pool slot0 tick (or convert CoinGecko ratio by `10^(dec0−dec1)`), one canonical `priceX18` definition shared API↔contract             | S1                                                                        | M            | §11 bullet 1; cron-handler.ts:368-373; AetherTPSL.sol:434-438   | Write failing equal-decimal-blind test (18/6 pair) against `refreshTopPools`→evaluate seam, then fix conversion + document units in `IAetherHook` |
+| 3   | Merge/land #344 + #350; add method-asserting contract test (web fetch ↔ Hono route table) and real-schema positions test                                                       | S1                                                                        | XS           | §6, §9; position.service.ts:97; useSiweAuth.ts:58               | Land both PRs; add `auth-nonce-method` e2e asserting POST; run listByUser against production migrations                                           |
+| 4   | Hydrate SIWE session on load (init from `readStoredToken`, verify via `GET /auth/me`)                                                                                          | S1                                                                        | S            | §9; useSiweAuth.ts:43-46,114                                    | Initialize state lazily from storage + `/me` check; cover reload in hook test                                                                     |
+| 5   | Zap custody + salt: random per-user salt immediately; migrate web zap to `AetherPositionManager` NFT mint (add zap entrypoint there reusing router swap logic)                 | S1                                                                        | L            | §3; v4-liquidity.ts:132; AetherRouter.sol:603-609               | Salt from `keccak256(user,pool,range,nonce)`; fork-test two users same range                                                                      |
+| 6   | Fee-aware zap sizing: subtract 10bps in `findV4SwapAmount`/`buildV4SingleSidedCall` (search over net)                                                                          | S1                                                                        | S            | §3; v4/liquidity.ts:104-115 vs AetherRouter.sol:305-308         | Fork replay harness: encode web call → anvil PoolManager → assert no `InsufficientCallBalance`                                                    |
+| 7   | Wire protected submission for user-signed zaps/swaps (sign locally → private `eth_sendRawTransaction`); fix "privately" label until then                                       | S1                                                                        | M            | §10; protected-submission.ts (0 callers); LiquidityForm.tsx:437 | Route LiquidityForm V4 send through `submitProtectedRawTransaction` behind `VITE_PRIVATE_RPC_URL`; verify Robinhood private endpoint first        |
+| 8   | Enforce MEV cap server-side regardless of payload: derive slippage from `quote.minAmountOut/amountOut` in `/build`; reject `minAmountOut==0` in `buildCalldata`                | S1                                                                        | S            | §10, §1; mev-protection.ts:76-81; swap.service.ts:328-350       | Compute implied bps in route; 400 above cap; test with actual web payload                                                                         |
+| 9   | Robinhood chain config end-to-end: wagmi `defineChain(4663)`, wrangler `CHAIN_ID=4663` envs, CoinGecko `4663:"robinhood"`, DexScreener `4663:"robinhood"`, explorer map        | S1                                                                        | S            | §0.2, §7, §11; wagmi.tsx:7; queue-handler.ts:32-42              | Add chain def + env vars; assert CoinGecko platform via asset-platforms API in test                                                               |
+| 10  | Chain-qualify keeper KV keys (`poolSpot:`, `twap:`) — subset of #353; land #353                                                                                                | S2                                                                        | XS           | §0.5, §11; cron-handler.ts:377; queue-handler.ts:194            | Land #353 (already implements)                                                                                                                    |
+| 11  | TP/SL web UI: create (approve+`createOrder`+API register with `creationTxHash`), list, cancel; compute `minAmountOut` from slippageBps at creation                             | S2                                                                        | L            | §11 (0 web matches); tp-sl.ts:99-256; AetherTPSL.sol:146-193    | Positions-page tab reusing `validate…` patterns; calldata builder + tests                                                                         |
+| 12  | Auto-recenter execution path or explicit removal: executor reading `queued` rows with on-chain reconcile (`StateView` tick + NFT owner) before close/remint; policy-create API | S2                                                                        | L            | §11; queue-handler.ts:603-610; auto-recenter.service.ts:138-146 | Implement `getPendingRebalances` + worker consumer gated on reconcile; add `POST /policies`                                                       |
+| 13  | Delete (or verify) `POST /positions`; serve portfolio from reconcile/indexer only                                                                                              | S2                                                                        | S            | §6; positions.ts:72-143                                         | Remove route + test that fabricated insert 404s; keep reconcile endpoints                                                                         |
+| 14  | Range mountain data: indexer tick-depth aggregation endpoint (`GET /pools/:id/depth`) + pass distribution in LiquidityForm                                                     | S2                                                                        | M            | §2; RangeSelector.tsx:48-52                                     | Aggregate `ModifyLiquidity` events per pool into depth buckets in cron; wire prop                                                                 |
+| 15  | Real balances: `useBalance`/ERC20 reads in `SwapAmountField`, max button, insufficient-balance guard                                                                           | S2                                                                        | S            | §1; SwapAmountField.tsx:27                                      | wagmi `useReadContract balanceOf` per selected token                                                                                              |
+| 16  | Explorer links everywhere hashes/addresses/poolIds render (chain-aware map incl. 4663 Blockscout)                                                                              | S2                                                                        | S            | §12 (0 matches)                                                 | `lib/explorer.ts` + link the 4 surfaces                                                                                                           |
+| 17  | Indexer TVL/volume/fees computation (or hide $ stats until computed); stop $0.00 presentation                                                                                  | S2                                                                        | M            | §6; indexer.service.ts:223-239                                  | Compute from liquidity+prices in cron tick; UI shows "—" when unknown                                                                             |
+| 18  | Token source for 4663: count live `chainId:4663` in tokens.uniswap.org; owner decision on bridge-token seed vs Uniswap Robinhood list                                          | S2                                                                        | S (decision) | §8; token-list.ts:58                                            | Run count query; bring decision to owner with numbers                                                                                             |
+| 19  | Pool-create: call `/price-guard` before enabling submit; keep intent-only until factory+funding path live                                                                      | S2                                                                        | S            | §5; price-guard.ts:69; pools.new.tsx:312-331                    | Wire guard query into `canPrepare`                                                                                                                |
+| 20  | Kill dead services or wire them: delete `VerificationService`/`KeeperService.tick`/`evaluateVolatility                                                                         | CapPressure`stubs, or make Cron use them; add`AetherTPSL`to`Deploy.s.sol` | S3           | S                                                               | §0.4, §11; verification.service.ts:189-198; Deploy.s.sol (0 TPSL)                                                                                 | Delete + adjust tests, or wire `VerificationService.verifyPosition` into queue evaluate; add TPSL deploy step |
+| 21  | Docs sync: AGENTS.md TWAP/fee-status lines; footer "bps on-chain" vagueness (`__root.tsx:66`)                                                                                  | S3                                                                        | XS           | §0.6; AGENTS.md:19,23                                           | Edit lines to match landed G2.5 + Phase-4-removed-setter reality                                                                                  |
 
 **Top-3 risk concentrations (RECOMMENDATION):** (1) defaults that lie — legacy quote, $0 stats, "privately",
 "Balance: 0.0" — fix by making absence-configured fail closed and label unknown as unknown; (2) unitful prices
@@ -535,8 +536,8 @@ router-ledger positions for new flows, or explicitly re-scope the non-custodial 
 
 ---
 
-*Sources accessed 2026-12-14: Robinhood Chain official support (robinhood.com); Flashbots Protect docs
+_Sources accessed 2026-12-14: Robinhood Chain official support (robinhood.com); Flashbots Protect docs
 (docs.flashbots.net); DexScreener API robinhood endpoints (api.dexscreener.com); CoinGecko API robinhood
 platform records (api.coingecko.com); Uniswap default-token-list repo (github.com/Uniswap/default-token-list).
 alps.farm/docs returned HTTP 522 on access attempt — no Alps claims rest on it here; competitor facts above
-restate the repo's own catalogued research in docs/exploration/alps-farm-refactor-plan.md §3/§15.*
+restate the repo's own catalogued research in docs/exploration/alps-farm-refactor-plan.md §3/§15._
