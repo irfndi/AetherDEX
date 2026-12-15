@@ -26,7 +26,7 @@ describe("app entry wiring", () => {
     )
 
     expect(screen.getByText(/app content/)).toBeInTheDocument()
-    expect(screen.getByText(/chains:4/)).toBeInTheDocument()
+    expect(screen.getByText(/chains:6/)).toBeInTheDocument()
     expect(screen.getByText(/Injected/)).toBeInTheDocument()
   })
 

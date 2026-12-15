@@ -31,6 +31,7 @@ import {
   toBytes,
 } from "viem"
 import { privateKeyToAccount } from "viem/accounts"
+import { toViemChain } from "./chain-config"
 import { parseChainId } from "./chain-id"
 import { parsePositiveFloat } from "./safety-config"
 
@@ -382,7 +383,8 @@ export function createKeeperSigner(config: KeeperSignerConfig, deps: KeeperSigne
   }
 
   const transport = http(config.rpcUrl)
-  const publicClient: KeeperChainClient = (deps.publicClient ?? createPublicClient({ transport })) as KeeperChainClient
+  const publicClient: KeeperChainClient = (deps.publicClient ??
+    createPublicClient({ transport, chain: toViemChain(chainId, config.rpcUrl) })) as KeeperChainClient
   let nextNonce: number | undefined
   let submissionTail = Promise.resolve()
 
@@ -561,12 +563,7 @@ export function createKeeperSigner(config: KeeperSignerConfig, deps: KeeperSigne
   // Explicit public-submission opt-in. The chain carries the keeper's chainId so
   // viem embeds it in the signed legacy tx — EIP-155 replay protection, mirroring
   // the private-relay path which signs with an explicit chainId.
-  const keeperChain: Chain = {
-    id: chainId,
-    name: `AetherDEX Keeper (chain ${chainId})`,
-    nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 },
-    rpcUrls: { default: { http: [config.rpcUrl] } },
-  }
+  const keeperChain: Chain = toViemChain(chainId, config.rpcUrl)
   const walletClient: KeeperSubmitClient = (deps.walletClient ??
     createWalletClient({
       account,
