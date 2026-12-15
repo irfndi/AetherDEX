@@ -88,6 +88,9 @@ export class QuoteEngineError extends Error {
 /** Zero hook address — used to simulate pools whose hooks don't alter swap deltas. */
 export const ZERO_HOOK_ADDRESS = "0x0000000000000000000000000000000000000000"
 
+/** 2^192 as a float64 (Number(2n ** 192n)) — hoisted out of the per-quote price-impact math. */
+const TWO_192_NUMBER = Number(2n ** 192n)
+
 // ─── Tick data provider ─────────────────────────────────────────────────────
 
 /**
@@ -104,22 +107,33 @@ export const ZERO_HOOK_ADDRESS = "0x0000000000000000000000000000000000000000"
  */
 class InMemoryTickDataProvider implements TickDataProvider {
   private readonly ticks: readonly Tick[]
+  private readonly byIndex: ReadonlyMap<number, Tick>
 
   constructor(initialized: readonly InitializedTick[]) {
-    this.ticks = [...initialized]
-      .sort((a, b) => a.tick - b.tick)
-      .map(
-        (t) =>
-          new Tick({
-            index: t.tick,
-            liquidityGross: t.liquidityGross.toString(),
-            liquidityNet: t.liquidityNet.toString(),
-          }),
-      )
+    // StateView reads already return ticks in ascending order — only copy+sort when they don't.
+    let isSorted = true
+    for (let i = 1; i < initialized.length; i++) {
+      if ((initialized[i]?.tick ?? 0) < (initialized[i - 1]?.tick ?? 0)) {
+        isSorted = false
+        break
+      }
+    }
+    const ordered = isSorted ? initialized : [...initialized].sort((a, b) => a.tick - b.tick)
+    this.ticks = ordered.map(
+      (t) =>
+        new Tick({
+          index: t.tick,
+          liquidityGross: t.liquidityGross.toString(),
+          liquidityNet: t.liquidityNet.toString(),
+        }),
+    )
+    // Swap simulation calls getTick once per crossed tick; a Map keeps each lookup O(1)
+    // instead of the previous linear scan over the whole tick table per crossing.
+    this.byIndex = new Map(this.ticks.map((t) => [t.index, t]))
   }
 
   async getTick(tick: number): Promise<Tick> {
-    const found = this.ticks.find((t) => t.index === tick)
+    const found = this.byIndex.get(tick)
     if (!found) {
       throw new Error(`Tick ${tick} is not initialized in the provided tick set`)
     }
@@ -218,9 +232,8 @@ export async function simulateExactInputSwap(params: SimulateExactInputParams): 
   let priceImpact = 0
   if (amountOut > 0n) {
     const s2 = state.sqrtPriceX96 * state.sqrtPriceX96
-    const two192 = 2n ** 192n
     const execRaw = Number(amountOut) / Number(amountIn)
-    const midRaw = zeroForOne ? Number(s2) / Number(two192) : Number(two192) / Number(s2)
+    const midRaw = zeroForOne ? Number(s2) / TWO_192_NUMBER : TWO_192_NUMBER / Number(s2)
     if (Number.isFinite(midRaw) && midRaw > 0 && Number.isFinite(execRaw)) {
       priceImpact = Math.max(0, 1 - execRaw / midRaw)
     }

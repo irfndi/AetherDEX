@@ -29,4 +29,51 @@ describe("RangeSelector", () => {
     fireEvent.change(screen.getByLabelText("Upper tick range handle"), { target: { value: "-9999" } })
     expect(onChange).toHaveBeenLastCalledWith({ lowerTick: 0, upperTick: 60 })
   })
+
+  it("normalizes raw liquidity values relative to the tallest bar", () => {
+    const { container } = render(
+      <RangeSelector
+        currentTick={0}
+        tickSpacing={60}
+        lowerTick={0}
+        upperTick={60}
+        liquidityDistribution={[1e18, 2e18, 1e18]}
+        onChange={vi.fn()}
+      />,
+    )
+    const bars = container.querySelectorAll('[aria-label="Pool liquidity depth"] > span')
+    expect(bars).toHaveLength(3)
+    expect(bars[0]?.getAttribute("style")).toContain("height: 50%")
+    expect(bars[1]?.getAttribute("style")).toContain("height: 100%")
+  })
+
+  it("bounds rendered bars for large distributions by bucketing the max per bucket", () => {
+    const distribution = Array.from({ length: 5_000 }, (_, i) => (i % 7) * 1e18)
+    const { container } = render(
+      <RangeSelector
+        currentTick={0}
+        tickSpacing={60}
+        lowerTick={0}
+        upperTick={60}
+        liquidityDistribution={distribution}
+        onChange={vi.fn()}
+      />,
+    )
+    const bars = container.querySelectorAll('[aria-label="Pool liquidity depth"] > span')
+    expect(bars.length).toBeLessThanOrEqual(120)
+    // The tallest bucket still normalizes to 100%.
+    const heights = Array.from(bars).map((bar) => bar.getAttribute("style") ?? "")
+    expect(heights.some((style) => style.includes("height: 100%"))).toBe(true)
+  })
+
+  it("aligns the selection overlay with the input track insets at the window edges", () => {
+    const { container } = render(
+      <RangeSelector currentTick={0} tickSpacing={60} lowerTick={-1440} upperTick={1440} onChange={vi.fn()} />,
+    )
+    const wrapper = container.querySelector('[aria-hidden="true"]')
+    expect(wrapper?.className).toContain("inset-x-2")
+    const bar = wrapper?.querySelector("div")
+    expect(bar?.getAttribute("style")).toContain("margin-left: 0%")
+    expect(bar?.getAttribute("style")).toContain("margin-right: 0%")
+  })
 })

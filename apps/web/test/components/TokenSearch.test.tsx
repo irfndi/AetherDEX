@@ -1,7 +1,7 @@
 import { render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { TokenSearch } from "../../src/components/TokenSearch"
+import { resetDefaultTokenListCache, TokenSearch } from "../../src/components/TokenSearch"
 
 // Canonical-list shaped fixtures (what the API serves after validating the
 // Uniswap default token list: schema + EIP-55 checksums + chainId filter).
@@ -61,6 +61,7 @@ function mockTokensApi() {
 
 describe("TokenSearch", () => {
   beforeEach(() => {
+    resetDefaultTokenListCache()
     vi.stubGlobal("fetch", mockTokensApi())
   })
 
@@ -147,6 +148,25 @@ describe("TokenSearch", () => {
     await waitFor(() => {
       expect(screen.getByText("USDC")).toBeDefined()
     })
+  })
+
+  it("shares one default-list fetch across simultaneously mounted pickers", async () => {
+    const fetchMock = vi.mocked(fetch)
+    const user = userEvent.setup()
+    render(
+      <div>
+        <TokenSearch onSelect={vi.fn()} />
+        <TokenSearch onSelect={vi.fn()} />
+      </div>,
+    )
+    const buttons = screen.getAllByText("Select token")
+    await user.click(buttons[0] as HTMLElement)
+    await user.click(buttons[1] as HTMLElement)
+    await waitFor(() => expect(screen.getAllByText("USDC").length).toBeGreaterThan(0))
+    // Both pickers opened the default list; only one network fetch (plus any
+    // search-param fallout, which carries ?search=) may have been made.
+    const defaultListCalls = fetchMock.mock.calls.filter(([input]) => !String(input).includes("search="))
+    expect(defaultListCalls.length).toBe(1)
   })
 
   it("closes dropdown on outside click", async () => {

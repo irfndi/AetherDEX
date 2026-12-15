@@ -5,7 +5,7 @@
  */
 
 import { Context, Effect, Layer } from "effect"
-import { SqlClient } from "effect/unstable/sql"
+import { SqlClient } from "effect/sql"
 import { listLiquidityEvents, updateLiquidityPosition, updateV4LiquidityPosition } from "../db/queries"
 import { type LiquidityPosition, rowToLiquidityPosition } from "../db/schema"
 import type { V3LiquidityEvent } from "./v3-liquidity-events"
@@ -46,6 +46,7 @@ export interface PositionService {
     userAddress: string,
     limit?: number,
     chainId?: number,
+    offset?: number,
   ) => Effect.Effect<LiquidityPosition[], PositionListError>
   readonly recordPosition: (input: RecordPositionInput) => Effect.Effect<number, RecordPositionError>
   readonly reconcileV3Position: (
@@ -74,6 +75,7 @@ const makePositionService = Effect.gen(function* () {
     userAddress: string,
     limit = 100,
     chainId = 1,
+    offset = 0,
   ): Effect.Effect<LiquidityPosition[], PositionListError, never> =>
     Effect.gen(function* () {
       const rows = (yield* sql`
@@ -94,9 +96,9 @@ const makePositionService = Effect.gen(function* () {
           AND token0.address = pools.token0_address
         LEFT JOIN tokens token1 ON token1.chain_id = liquidity_positions.chain_id
           AND token1.address = pools.token1_address
-        WHERE liquidity_positions.chain_id = ${chainId} AND user_address = ${userAddress} AND is_active = 1
-        ORDER BY created_at DESC
-        LIMIT ${limit}
+        WHERE liquidity_positions.chain_id = ${chainId} AND user_address = ${userAddress} AND liquidity_positions.is_active = 1
+        ORDER BY liquidity_positions.created_at DESC
+        LIMIT ${limit} OFFSET ${offset}
       `) as unknown as readonly Record<string, unknown>[]
       return rows.map((r: Record<string, unknown>) => rowToLiquidityPosition(r))
     }).pipe(Effect.catch((error) => Effect.fail(new PositionListError(String(error)))))

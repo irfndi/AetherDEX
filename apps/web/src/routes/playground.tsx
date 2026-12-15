@@ -194,13 +194,13 @@ function PlaygroundPage() {
             <CardBody>
               <CardTitle className="mb-2">Position setup</CardTitle>
 
-              <div className="form-control w-full">
+              <div className="w-full">
                 <label className="label" htmlFor="playground-pool">
-                  <span className="label-text">Paper pool</span>
+                  <span>Paper pool</span>
                 </label>
                 <select
                   id="playground-pool"
-                  className="select select-bordered w-full"
+                  className="select w-full"
                   value={selectedPool?.poolId ?? ""}
                   onChange={(e) => setSelectedPoolId(e.target.value)}
                 >
@@ -225,7 +225,7 @@ function PlaygroundPage() {
               />
 
               <div className="mt-3">
-                <span className="label-text mb-1 block text-xs text-base-content/60">Current pool price</span>
+                <span className="mb-1 block text-xs text-base-content/60">Current pool price</span>
                 <span className="block font-mono text-2xl font-semibold tabular-nums">{formatPrice(currentPrice)}</span>
                 <span className="text-xs text-base-content/40">token1 per token0, derived from tick</span>
               </div>
@@ -258,7 +258,7 @@ function PlaygroundPage() {
               {rangeErrors.upperPrice ? <p className="mt-1 text-xs text-error">{rangeErrors.upperPrice}</p> : null}
 
               <fieldset className="mt-4">
-                <legend className="label-text text-xs">Range presets around current price</legend>
+                <legend className="text-xs">Range presets around current price</legend>
                 <div className="mt-1 flex flex-wrap gap-2">
                   {RANGE_PRESETS.map((preset) => (
                     <button

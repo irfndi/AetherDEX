@@ -13,8 +13,7 @@ const MAX_UINT160 = 2n ** 160n - 1n
 const MAX_V4_FEE = 1_000_000
 const MAX_V4_TICK_SPACING = 32_767
 type PriceInput =
-  | { readonly kind: "price"; readonly value: string }
-  | { readonly kind: "sqrtPriceX96"; readonly value: string }
+  { readonly kind: "price"; readonly value: string } | { readonly kind: "sqrtPriceX96"; readonly value: string }
 
 export interface PoolCreationFormValues {
   readonly token0: string
@@ -325,7 +324,7 @@ function NewPoolPage() {
               checked={recheckAcknowledged}
               onChange={(e) => setRecheckAcknowledged(e.target.checked)}
             />
-            <span className="label-text min-w-0 max-w-full whitespace-normal break-words">
+            <span className="min-w-0 max-w-full whitespace-normal break-words">
               I understand the price will be checked again at execution time.
             </span>
           </label>
