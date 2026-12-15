@@ -33,7 +33,6 @@ const DEPS_TO_PREBUNDLE = [
   "decimal.js-light",
   "big.js",
   "toformat",
-  "siwe",
 ]
 
 export default defineConfig({
@@ -49,6 +48,13 @@ export default defineConfig({
     alias: ethersShimAliases,
   },
   test: {
+    // Reuse pool workers across files instead of spawning a fresh
+    // workerd/miniflare per file. Per-file spawns leak on this setup: after
+    // ~30 files, workers start exiting unexpectedly mid-run (each file
+    // passes alone), which fails full-suite local runs nondeterministically.
+    // test/setup.ts wipes D1/KV/R2/DO state before each file to restore the
+    // per-file storage isolation the suite relies on.
+    isolate: false,
     setupFiles: ["./test/setup.ts"],
     server: {
       deps: {
@@ -56,9 +62,22 @@ export default defineConfig({
       },
     },
     deps: {
+      // `siwe` must stay prebundled (its ESM-in-CJS barrel breaks workerd's
+      // loader unbundled), but siwe -> @spruceid/siwe-parser -> apg-js does
+      // `require("buffer")`, which Rolldown's optimizer cannot load as a
+      // browser-target dependency on a cold cache. Externalize Node builtins
+      // here; workerd resolves them at runtime via nodejs_compat.
       optimizer: {
-        web: { enabled: true, include: DEPS_TO_PREBUNDLE },
-        ssr: { enabled: true, include: DEPS_TO_PREBUNDLE },
+        web: {
+          enabled: true,
+          include: [...DEPS_TO_PREBUNDLE, "siwe"],
+          rolldownOptions: { external: ["buffer", /^node:/] },
+        },
+        ssr: {
+          enabled: true,
+          include: [...DEPS_TO_PREBUNDLE, "siwe"],
+          rolldownOptions: { external: ["buffer", /^node:/] },
+        },
       },
     },
     coverage: {

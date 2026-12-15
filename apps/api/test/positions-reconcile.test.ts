@@ -92,7 +92,9 @@ describe("POST /api/v1/positions/v4/:tokenId/reconcile", () => {
         userAddress: "0x1111111111111111111111111111111111111111",
         issuedAt: Date.now(),
         expiresAt: Date.now() + 60_000,
-        chainId: 1,
+        // Not in SUPPORTED_CHAIN_IDS (wrangler.jsonc): proves the allowlist
+        // still rejects sessions bound to a chain the deployment does not serve.
+        chainId: 999_999,
       }),
     )
 
