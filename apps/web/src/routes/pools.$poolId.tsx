@@ -32,8 +32,8 @@ function PoolDetailPage() {
 
   const pool = poolQuery.data ?? null
 
-  // Token metadata goes through the validated API client (the local Token
-  // shape only needs address/symbol/name/decimals from it).
+  // Token metadata goes through the shared schema-decoded client (the local
+  // Token shape only needs address/symbol/name/decimals from it).
   const token0Query = useQuery({
     queryKey: ["token", pool?.token0Address],
     queryFn: ({ signal }) => (pool ? fetchTokenByAddress(pool.token0Address, signal) : Promise.resolve(null)),

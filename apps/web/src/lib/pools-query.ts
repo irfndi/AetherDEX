@@ -5,10 +5,11 @@ export type PoolsQueryFilters = Pick<ListPoolsOptions, "sortBy" | "sortDirection
 
 /**
  * TanStack-Query resolver for the shared, typed AetherDEX pools API. The query
- * function calls `listPools`, which validates the response field-for-field
- * against the shared `@aetherdex/shared` types (see lib/api.ts). The TanStack
- * `context` abort signal is forwarded to fetch so cancelled/unmounted queries
- * stop the in-flight request.
+ * function calls `listPools`, which decodes the response with the shared
+ * `decodePoolListResponse` helper, so the data is typed end-to-end from the
+ * `@aetherdex/shared` contract into the UI. The TanStack `context` abort
+ * signal is forwarded to fetch so cancelled/unmounted queries stop the
+ * in-flight request.
  */
 export function poolsQueryOptions(limit = 50, offset = 0, filters: PoolsQueryFilters = {}) {
   return queryOptions({

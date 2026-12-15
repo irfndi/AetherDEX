@@ -1,4 +1,4 @@
-import { Context, Effect, Layer } from "effect"
+import { Context, Effect, Layer, Result } from "effect"
 import { type Address, createPublicClient, getAddress, http } from "viem"
 
 const V3_FACTORY_ABI = [
@@ -86,27 +86,36 @@ const makeV3QuoteService = (deps: V3QuoteServiceDeps): V3QuoteService => {
   // Verify the RPC chain once per service lifetime (cached), mirroring the
   // sibling chain-bound readers — a misconfigured RPC (mainnet RPC pointed at a
   // Sepolia factory/quoter) must never silently quote the wrong chain.
-  let verifiedChainId: number | null = null
+  // The in-flight probe is memoized as a promise so concurrent first quotes
+  // share one probe instead of racing N getChainId calls; a failed probe is
+  // evicted so the next quote retries rather than caching the failure forever.
+  let chainPromise: Promise<number> | null = null
+  const verifyChainOnce = (): Promise<number> => {
+    if (!chainPromise) {
+      chainPromise = client
+        .getChainId()
+        .then((rpcChainId) => {
+          if (rpcChainId !== deps.chainId) {
+            throw new Error(`V3 RPC chain ${rpcChainId} does not match configured chain ${deps.chainId}`)
+          }
+          return rpcChainId
+        })
+        .catch((error: unknown) => {
+          chainPromise = null
+          throw error
+        })
+    }
+    return chainPromise
+  }
   const verifyChain = Effect.tryPromise({
-    try: () => client.getChainId(),
+    try: () => verifyChainOnce(),
     catch: (error) => new V3QuoteError("rpc_error", `V3 RPC chain read failed: ${String(error)}`),
-  }).pipe(
-    Effect.flatMap((rpcChainId) => {
-      if (rpcChainId !== deps.chainId) {
-        return Effect.fail(
-          new V3QuoteError("rpc_error", `V3 RPC chain ${rpcChainId} does not match configured chain ${deps.chainId}`),
-        )
-      }
-      return Effect.succeed(rpcChainId)
-    }),
-  )
+  })
 
   return {
     quote: (params) =>
       Effect.gen(function* () {
-        if (verifiedChainId === null) {
-          verifiedChainId = yield* verifyChain
-        }
+        yield* verifyChain
         if (params.amountIn <= 0n) {
           return yield* Effect.fail(new V3QuoteError("invalid_amount", "amountIn must be positive"))
         }
@@ -118,7 +127,10 @@ const makeV3QuoteService = (deps: V3QuoteServiceDeps): V3QuoteService => {
         } catch {
           return yield* Effect.fail(new V3QuoteError("rpc_error", "Invalid token address"))
         }
-        const pool = yield* Effect.tryPromise({
+        // Factory getPool and the quoter simulation are independent RPC calls —
+        // run them concurrently (one RTT of latency instead of two). Error
+        // precedence is unchanged: factory failure, then no_pool, then quoter.
+        const poolRead = Effect.tryPromise({
           try: () =>
             client.readContract({
               address: deps.factoryAddress,
@@ -126,12 +138,9 @@ const makeV3QuoteService = (deps: V3QuoteServiceDeps): V3QuoteService => {
               functionName: "getPool",
               args: [tokenIn, tokenOut, params.fee],
             }),
-          catch: (error) => new V3QuoteError("rpc_error", `V3 factory read failed: ${String(error)}`),
+          catch: (error) => new V3QuoteError("rpc_error" as const, `V3 factory read failed: ${String(error)}`),
         })
-        if (pool === "0x0000000000000000000000000000000000000000") {
-          return yield* Effect.fail(new V3QuoteError("no_pool", "No v3 pool exists for this fee tier"))
-        }
-        const result = yield* Effect.tryPromise({
+        const quoteRead = Effect.tryPromise({
           try: () =>
             client.simulateContract({
               address: deps.quoterAddress,
@@ -147,9 +156,17 @@ const makeV3QuoteService = (deps: V3QuoteServiceDeps): V3QuoteService => {
                 },
               ],
             }),
-          catch: (error) => new V3QuoteError("rpc_error", `V3 quoter simulation failed: ${String(error)}`),
+          catch: (error) => new V3QuoteError("rpc_error" as const, `V3 quoter simulation failed: ${String(error)}`),
         })
-        const [amountOut, , initializedTicksCrossed, gasEstimate] = result.result
+        const [poolResult, quoteResult] = yield* Effect.all([Effect.result(poolRead), Effect.result(quoteRead)], {
+          concurrency: 2,
+        })
+        if (Result.isFailure(poolResult)) return yield* Effect.fail(poolResult.failure)
+        if (poolResult.success === "0x0000000000000000000000000000000000000000") {
+          return yield* Effect.fail(new V3QuoteError("no_pool", "No v3 pool exists for this fee tier"))
+        }
+        if (Result.isFailure(quoteResult)) return yield* Effect.fail(quoteResult.failure)
+        const [amountOut, , initializedTicksCrossed, gasEstimate] = quoteResult.success.result
         if (amountOut <= 0n) {
           return yield* Effect.fail(new V3QuoteError("rpc_error", "V3 quote returned zero output"))
         }

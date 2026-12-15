@@ -2,6 +2,9 @@ node_modules/
 .wrangler/
 dist/
 coverage/
+perf/*.db
+perf/*.db-shm
+perf/*.db-wal
 .env
 .env.local
 .dev.vars

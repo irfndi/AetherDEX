@@ -1,5 +1,8 @@
 name: CI
-# Codecov uploads are non-gating; enforced coverage steps remain mandatory.
+# No failure masks: no step in this workflow may use `continue-on-error`
+# (the quality job greps for it). Codecov uploads are non-gating only via
+# the action's own `fail_ci_if_error: false`; the enforced coverage steps
+# above each upload remain hard gates.
 
 on:
   push:
@@ -161,10 +164,25 @@ jobs:
         run: bun run typecheck
       - name: Lint
         run: bun run lint
+      # Green-gate hygiene: a failure mask anywhere in the workflows
+      # would silently swallow a real failure. The pattern below matches
+      # the YAML key form only; prose mentioning the flag is fine. This
+      # step's own pattern cannot self-match (after the colon comes a
+      # character class, not the literal value).
+      - name: No failure masks in workflows
+        run: |
+          set -euo pipefail
+          if grep -rnE 'continue-on-error:[[:space:]]*true' .github/workflows/ .github/actions/; then
+            echo "::error::continue-on-error masks are banned (see docs/runbooks/ci-gates-and-hermetic-builds.md). Make the step a real gate or remove it."
+            exit 1
+          fi
+          echo "No continue-on-error masks found."
+      - name: Static analysis gates (import boundaries, illegal states, dead exports)
+        run: bun run check:static
       - name: Validate workflow YAML and CodeQL config
         run: |
           set -euo pipefail
-          ruby -ryaml -e 'ARGV.each { |f| YAML.load_stream(File.read(f)); puts "ok: #{f}" }' .github/workflows/*.yml
+          ruby -ryaml -e 'ARGV.each { |f| YAML.load_stream(File.read(f)); puts "ok: #{f}" }' .github/workflows/*.yml .github/actions/setup/action.yml
           test -f .github/codeql-config.yml
 
   # ---------------------------------------------------------------------------
@@ -253,7 +271,11 @@ jobs:
         working-directory: packages/contracts
         run: |
           set -euo pipefail
-          forge coverage --report summary --report lcov --ir-minimum --no-match-coverage 'script/|test/' | tee coverage-summary.txt
+          # AetherHookGasBench asserts absolute gas budgets measured under a plain
+          # `forge test`; coverage instrumentation inflates gas (e.g. ~22.5k vs
+          # ~8.6k per swap), so it is excluded here. It still runs (and gates)
+          # in the Test step above.
+          forge coverage --report summary --report lcov --ir-minimum --no-match-coverage 'script/|test/' --no-match-path 'test/unit/AetherHookGasBench.t.sol' | tee coverage-summary.txt
           python3 - <<'PY'
           import re, sys
 
@@ -331,6 +353,9 @@ jobs:
           pip3 install --no-cache-dir slither-analyzer==0.11.6 solc-select==1.2.0
           solc-select install 0.8.36
           solc-select use 0.8.36
+          # Pinned versions are recorded in the log so a gate change is
+          # attributable to a deliberate pin bump, not runner drift.
+          echo "slither: $(slither --version)  solc: $(solc --version)"
 
       - name: Slither static analysis (gate on high/medium)
         working-directory: packages/contracts
@@ -342,7 +367,8 @@ jobs:
 
       - name: Upload coverage to Codecov
         if: always()
-        continue-on-error: true # Codecov is optional; protected-branch PRs may lack a token.
+        # No continue-on-error mask: upload failures are non-gating via
+        # fail_ci_if_error: false below; the coverage gates above are hard.
         uses: codecov/codecov-action@fb8b3582c8e4def4969c97caa2f19720cb33a72f # v7
         with:
           files: packages/contracts/lcov.info
@@ -409,7 +435,8 @@ jobs:
 
       - name: Upload coverage to Codecov
         if: always()
-        continue-on-error: true # Codecov is optional; protected-branch PRs may lack a token.
+        # No continue-on-error mask: upload failures are non-gating via
+        # fail_ci_if_error: false below; the coverage gates above are hard.
         uses: codecov/codecov-action@fb8b3582c8e4def4969c97caa2f19720cb33a72f # v7
         with:
           files: apps/api/coverage/lcov.info
@@ -464,7 +491,8 @@ jobs:
 
       - name: Upload coverage to Codecov
         if: always()
-        continue-on-error: true # Codecov is optional; protected-branch PRs may lack a token.
+        # No continue-on-error mask: upload failures are non-gating via
+        # fail_ci_if_error: false below; the coverage gates above are hard.
         uses: codecov/codecov-action@fb8b3582c8e4def4969c97caa2f19720cb33a72f # v7
         with:
           files: apps/web/coverage/lcov.info
@@ -517,7 +545,8 @@ jobs:
           if-no-files-found: ignore
 
   # ---------------------------------------------------------------------------
-  # Echidna fuzzing (advisory). Only fuzzes a REAL harness when one exists.
+  # Echidna fuzzing (gated when a harness exists; transparent skip otherwise).
+  # Only fuzzes a REAL harness when one exists.
   #
   # Echidna cannot fuzz `src/hook/AetherHook.sol` directly: its 4-arg constructor rejects
   # the default zero treasury and validates its own address's BEFORE_SWAP|AFTER_SWAP hook
@@ -527,9 +556,11 @@ jobs:
   # `echidna_*` invariants, deploying AetherHook at a bit-mined CREATE2 address). Present
   # -> fuzz for real; absent -> SKIP transparently (message + clean exit). Landing the
   # harness (owned by the contracts workstream) auto-enables this job.
+  # This job is part of the ci-status gate below: an absent harness skips
+  # (success), a present harness that finds a broken invariant FAILS.
   # ---------------------------------------------------------------------------
   echidna:
-    name: Echidna fuzz — advisory
+    name: Echidna fuzz
     runs-on: ubuntu-latest
     timeout-minutes: 120
     needs: detect-changes
@@ -623,14 +654,19 @@ jobs:
           echidna . --config test/echidna/echidna.yaml --corpus-dir /tmp/echidna-corpus
 
   # ---------------------------------------------------------------------------
-  # Required status gate. Required jobs must be success or skipped (path-filtered out);
-  # 'cancelled' is treated as neutral (superseded/manual stop). failure/timed_out FAIL.
+  # Required status gate. Every gating job is listed here — a job that is not
+  # in `needs` cannot block a merge, however red it is (actionlint and
+  # echidna were previously outside the gate). Required jobs must be success
+  # or skipped (path-filtered out, or echidna with no harness yet).
+  # 'cancelled' FAILS CLOSED: a cancelled required job leaves the change
+  # unverified; re-run instead of merging on a neutral result.
+  # failure/timed_out/cancelled all FAIL.
   # ---------------------------------------------------------------------------
   ci-status:
     name: CI Status
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    needs: [release-version-guard, detect-changes, quality, contracts, backend, frontend, e2e]
+    needs: [release-version-guard, detect-changes, quality, actionlint, contracts, backend, frontend, e2e, echidna]
     if: ${{ github.event_name != 'schedule' && always() }}
     permissions:
       contents: read
@@ -640,10 +676,12 @@ jobs:
           DETECT: ${{ needs.detect-changes.result }}
           RELEASE_GUARD: ${{ needs.release-version-guard.result }}
           QUALITY: ${{ needs.quality.result }}
+          ACTIONLINT: ${{ needs.actionlint.result }}
           CONTRACTS: ${{ needs.contracts.result }}
           BACKEND: ${{ needs.backend.result }}
           FRONTEND: ${{ needs.frontend.result }}
           E2E: ${{ needs.e2e.result }}
+          ECHIDNA: ${{ needs.echidna.result }}
         run: |
           set -euo pipefail
           fail=0
@@ -651,8 +689,12 @@ jobs:
             name="$1"
             result="$2"
             case "$result" in
-              success | skipped | cancelled)
+              success | skipped)
                 echo "[${name}] ${result} -> OK"
+                ;;
+              cancelled)
+                echo "[${name}] cancelled -> FAIL (required job cancelled; re-run, do not merge unverified)"
+                fail=1
                 ;;
               *)
                 echo "[${name}] ${result} -> FAIL"
@@ -663,13 +705,15 @@ jobs:
           check "detect-changes" "${DETECT}"
           check "release-version-guard" "${RELEASE_GUARD}"
           check "quality" "${QUALITY}"
+          check "actionlint" "${ACTIONLINT}"
           check "contracts" "${CONTRACTS}"
           check "backend" "${BACKEND}"
           check "frontend" "${FRONTEND}"
           check "e2e" "${E2E}"
+          check "echidna" "${ECHIDNA}"
 
           if [ "${fail}" -ne 0 ]; then
             echo "One or more required jobs did not pass."
             exit 1
           fi
-          echo "All required jobs passed (success/skipped/cancelled)."
+          echo "All required jobs passed (success/skipped)."

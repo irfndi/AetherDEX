@@ -19,16 +19,16 @@ this directory.
 No Java is needed for either tool — both ship native arm64 binaries
 via their official installers, and both were already installed here:
 
-| Tool | Version found | Check run | Install (fresh machine) |
-| --- | --- | --- | --- |
-| Lean 4 (elan-managed) | 4.34.0, `arm64-apple-darwin24.6.0`; elan 4.2.4; Lake 5.0.0-src | `lean --version`, `lake build` | `curl https://elan.lean-lang.org/elan-init.sh -sSf \| sh`, then `elan default leanprover/lean4:stable` (aarch64 macOS is a Tier-1 platform at lean-lang.org) |
-| Bend 2 | 2.0.40 (update nag offers 2.0.41) | `bend version`, `bend Bend/PROOF.bend` | `curl -fsSL https://bend-lang.com/install.sh \| sh` (supports macOS/Linux arm64+x64; installs to `~/.bend/bin/bend`) |
+| Tool                  | Version found                                                  | Check run                              | Install (fresh machine)                                                                                                                                      |
+| --------------------- | -------------------------------------------------------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Lean 4 (elan-managed) | 4.34.0, `arm64-apple-darwin24.6.0`; elan 4.2.4; Lake 5.0.0-src | `lean --version`, `lake build`         | `curl https://elan.lean-lang.org/elan-init.sh -sSf \| sh`, then `elan default leanprover/lean4:stable` (aarch64 macOS is a Tier-1 platform at lean-lang.org) |
+| Bend 2                | 2.0.40 (update nag offers 2.0.41)                              | `bend version`, `bend Bend/PROOF.bend` | `curl -fsSL https://bend-lang.com/install.sh \| sh` (supports macOS/Linux arm64+x64; installs to `~/.bend/bin/bend`)                                         |
 
 Notes from the research, with consequences for this repo:
 
 - **Lean builds here use core Lean only — no Mathlib dependency.**
   `ring`/`norm_num`/`positivity`/`linarith` are Mathlib tactics and are
-  *not* available; the proofs below use `omega`, `Nat.div_add_mod`,
+  _not_ available; the proofs below use `omega`, `Nat.div_add_mod`,
   `Nat.mod_lt`, `Nat.div_le_div_right` and explicit `Nat.mul_comm`
   rewrites instead. This is deliberate: Mathlib is a large
   dependency tree to pull into a repo whose policy is
@@ -43,7 +43,7 @@ Notes from the research, with consequences for this repo:
   `Succ` chain (visible via `bend base Nat`), so Bend is used here as
   a concrete-fixture mirror for small amounts, not as the ∀-proof
   vehicle — the ∀-proofs are in Lean.
-- **pstack**: the installed `setup-pstack` skill is a *model-routing*
+- **pstack**: the installed `setup-pstack` skill is a _model-routing_
   configuration skill (it writes `~/.cursor/rules/pstack-models.mdc`
   mapping pstack roles to model slugs); it contains no proof tooling.
   Its step 8 offers to generate a formal-verification skill, and the
@@ -60,22 +60,22 @@ Vendored v4-core lives at `packages/contracts/lib/v4-core/src/libraries/`
 contracts are under `packages/contracts/src/`; web mirrors under
 `apps/web/src/lib/`.
 
-| Concept | Solidity source | TS source | Lean definition |
-| --- | --- | --- | --- |
-| Tick bounds ±887272 | `TickMath.sol:20,23`; revert `:70` | — (SDK) | `minTick`, `maxTick`, `ValidTick` (`Tick.lean`) |
-| Sqrt-price bounds | `TickMath.sol:31,33`; inverse domain `:121-129` | — | `minSqrtPrice`, `maxSqrtPrice`, `ValidSqrtPrice` |
-| Q96 = 2^96 | `FixedPoint96.sol:8-9` | `playground.ts:268` (float) | `q96` |
-| `getSqrtPriceAtTick` concrete function | `TickMath.sol:57-114` (factors `:80-100`, invert-up `:104`, round-up shift `:106-111`) | `priceFromTick` float `playground.ts:274-276` (display only) | `tickMagPrice`, `getSqrtPriceAtTick?` |
-| Strict-interior swap limits | `AetherRouter.sol:580-582`, `AetherTPSL.sol:426-432` | — | `sqrtPriceLimitZeroForOne/OneForZero` |
-| Usable ticks (spacing) | `TickMath.sol:39-50` | `snapV3Tick` SDK `v3-liquidity.ts:135-140`; validation `liquidity.ts:76-80`, `v4-liquidity.ts:211-217` | `maxUsableTick`, `minUsableTick` |
-| Direct/inverse price ×1e18 | `AetherHook.sol:429-453` (`:434-437` direct, `:441-452` full-precision inverse), twin `AetherTPSL.sol:434-438` | float `playground.ts:267-276` | `priceX18`, `inversePriceX18` |
-| `amount1Delta` L·\|Δ√P\|/Q96 | `SqrtPriceMath.sol:234-254` (`absDiff :214-225`, floor `:250`, ceil `:251-253`) | SDK `Position.fromAmounts(useFullPrecision)` `v4-liquidity.ts:107-115`, `v3-liquidity.ts:153-160` | `amount1DeltaDown/Up` |
-| `amount0Delta` two-step | `SqrtPriceMath.sol:188-211` (sort `:194`, nested ceil `:208`, nested floor `:209`, `InvalidPrice :197-202`) | same SDK calls | `amount0DeltaDown/Up` |
-| Signed mint/burn rounding | `SqrtPriceMath.sol:261-288` (mint↑ `:267-269,:284-286`, burn↓) | same | `signedAmount0Mag`, `signedAmount1Mag` |
-| Swap amountOut ↓ / amountIn ↑ / fee ↑ | `SwapMath.sol:51-107` (`:67-68,:84-90,:100-104`; fee-less remainder floor `:64-65`) | quote is server/API data; formatting only `swap.ts:19-54` | direction theorems in `Liquidity.lean` (calls cited above) |
-| Next-price rounding | `SqrtPriceMath.sol:20-52` (amount0-add ↑ `:47`), `:76-100` (amount1-add ↓ `:94-100`) | — | `nextSqrtFromAmount0Add`, `nextSqrtFromAmount1Add` |
-| Protocol fee 10/10000 floor | `AetherRouter.sol:41,44,589-596` (charge `:595-596`; deposits only `:253-254,:307`) | `protocol-fee.ts:27,38-40,58-62` bigint exact; `:73-81` number path is display-only per `:19-21` | `protocolFee`, `amountAfterFee` (`Fee.lean`); Bend `Fee.bend` |
-| Slippage minimum floor | — | `v4-liquidity.ts:138-139` (`:224-226` bps ≤ 500), `v3-liquidity.ts:332-337` | `minAfterSlippageBps` |
+| Concept                                | Solidity source                                                                                                | TS source                                                                                              | Lean definition                                               |
+| -------------------------------------- | -------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------- |
+| Tick bounds ±887272                    | `TickMath.sol:20,23`; revert `:70`                                                                             | — (SDK)                                                                                                | `minTick`, `maxTick`, `ValidTick` (`Tick.lean`)               |
+| Sqrt-price bounds                      | `TickMath.sol:31,33`; inverse domain `:121-129`                                                                | —                                                                                                      | `minSqrtPrice`, `maxSqrtPrice`, `ValidSqrtPrice`              |
+| Q96 = 2^96                             | `FixedPoint96.sol:8-9`                                                                                         | `playground.ts:268` (float)                                                                            | `q96`                                                         |
+| `getSqrtPriceAtTick` concrete function | `TickMath.sol:57-114` (factors `:80-100`, invert-up `:104`, round-up shift `:106-111`)                         | `priceFromTick` float `playground.ts:274-276` (display only)                                           | `tickMagPrice`, `getSqrtPriceAtTick?`                         |
+| Strict-interior swap limits            | `AetherRouter.sol:580-582`, `AetherTPSL.sol:426-432`                                                           | —                                                                                                      | `sqrtPriceLimitZeroForOne/OneForZero`                         |
+| Usable ticks (spacing)                 | `TickMath.sol:39-50`                                                                                           | `snapV3Tick` SDK `v3-liquidity.ts:135-140`; validation `liquidity.ts:76-80`, `v4-liquidity.ts:211-217` | `maxUsableTick`, `minUsableTick`                              |
+| Direct/inverse price ×1e18             | `AetherHook.sol:429-453` (`:434-437` direct, `:441-452` full-precision inverse), twin `AetherTPSL.sol:434-438` | float `playground.ts:267-276`                                                                          | `priceX18`, `inversePriceX18`                                 |
+| `amount1Delta` L·\|Δ√P\|/Q96           | `SqrtPriceMath.sol:234-254` (`absDiff :214-225`, floor `:250`, ceil `:251-253`)                                | SDK `Position.fromAmounts(useFullPrecision)` `v4-liquidity.ts:107-115`, `v3-liquidity.ts:153-160`      | `amount1DeltaDown/Up`                                         |
+| `amount0Delta` two-step                | `SqrtPriceMath.sol:188-211` (sort `:194`, nested ceil `:208`, nested floor `:209`, `InvalidPrice :197-202`)    | same SDK calls                                                                                         | `amount0DeltaDown/Up`                                         |
+| Signed mint/burn rounding              | `SqrtPriceMath.sol:261-288` (mint↑ `:267-269,:284-286`, burn↓)                                                 | same                                                                                                   | `signedAmount0Mag`, `signedAmount1Mag`                        |
+| Swap amountOut ↓ / amountIn ↑ / fee ↑  | `SwapMath.sol:51-107` (`:67-68,:84-90,:100-104`; fee-less remainder floor `:64-65`)                            | quote is server/API data; formatting only `swap.ts:19-54`                                              | direction theorems in `Liquidity.lean` (calls cited above)    |
+| Next-price rounding                    | `SqrtPriceMath.sol:20-52` (amount0-add ↑ `:47`), `:76-100` (amount1-add ↓ `:94-100`)                           | —                                                                                                      | `nextSqrtFromAmount0Add`, `nextSqrtFromAmount1Add`            |
+| Protocol fee 10/10000 floor            | `AetherRouter.sol:41,44,589-596` (charge `:595-596`; deposits only `:253-254,:307`)                            | `protocol-fee.ts:27,38-40,58-62` bigint exact; `:73-81` number path is display-only per `:19-21`       | `protocolFee`, `amountAfterFee` (`Fee.lean`); Bend `Fee.bend` |
+| Slippage minimum floor                 | —                                                                                                              | `v4-liquidity.ts:138-139` (`:224-226` bps ≤ 500), `v3-liquidity.ts:332-337`                            | `minAfterSlippageBps`                                         |
 
 Conventions: Lean `Nat` mirrors Solidity `uint256`/TS `bigint` for
 non-negative base-unit amounts (all fee/amount inputs are
@@ -131,22 +131,22 @@ Liquidity (`Liquidity.lean`):
 ## 4. Fixture table (generated, cross-checked three ways)
 
 Generated by `tools/fixtures.py` (stdlib Python transliteration of
-the same formulas; it *asserts* the transliteration reproduces
+the same formulas; it _asserts_ the transliteration reproduces
 `MIN/MAX_SQRT_PRICE` and tick 0 = Q96 before printing). The same
 values are `by decide` examples in `AetherFormal/Fixtures.lean`, so
 Python, Lean, and the Solidity constants must all agree to build.
 
 Tick → sqrtPriceX96 / priceX18 / inverseX18 (`AetherHook.sol:434-452`):
 
-| tick | sqrtPriceX96 | priceX18 | inverseX18 |
-| --- | --- | --- | --- |
-| −887272 | 4295128739 | 0 | 340256786698763678858396856460488307819979090561317864144 |
-| −1000 | 75364347830767020784054125655 | 904841941932768878 | 1105165392603232697 |
-| −1 | 79224201403219477170569942574 | 999900009999000099 | 1000099999999999999 |
-| 0 | 79228162514264337593543950336 | 1000000000000000000 | 1000000000000000000 |
-| 1 | 79232123823359799118286999568 | 1000100000000000000 | 999900009999000099 |
-| 1000 | 83290069058676223003182343270 | 1105165392603232697 | 904841941932768878 |
-| 887272 | 1461446703485210103287273052203988822378723970342 | 340256786836388094070642339899681172762184831912720469415 | 0 |
+| tick    | sqrtPriceX96                                      | priceX18                                                  | inverseX18                                                |
+| ------- | ------------------------------------------------- | --------------------------------------------------------- | --------------------------------------------------------- |
+| −887272 | 4295128739                                        | 0                                                         | 340256786698763678858396856460488307819979090561317864144 |
+| −1000   | 75364347830767020784054125655                     | 904841941932768878                                        | 1105165392603232697                                       |
+| −1      | 79224201403219477170569942574                     | 999900009999000099                                        | 1000099999999999999                                       |
+| 0       | 79228162514264337593543950336                     | 1000000000000000000                                       | 1000000000000000000                                       |
+| 1       | 79232123823359799118286999568                     | 1000100000000000000                                       | 999900009999000099                                        |
+| 1000    | 83290069058676223003182343270                     | 1105165392603232697                                       | 904841941932768878                                        |
+| 887272  | 1461446703485210103287273052203988822378723970342 | 340256786836388094070642339899681172762184831912720469415 | 0                                                         |
 
 Fee (`gross → fee, net`): 0→0,0 · 999→0,999 · 1000→1,999 ·
 1999→1,1998 · 123456789→123456,123333333 ·
@@ -180,7 +180,7 @@ Stated as propositions/definitions only — **not** proven, and no
    (`Bend/LAWS.bend`, intentionally open; gate output in §6).
    Blocker: Bend `Base` ships `Nat.divmod.go` with no spec lemmas;
    the ∀-proof needs a divmod invariant proof over unary recursion,
-   and Bend has no tactics. The ∀-statement *is* proven in Lean
+   and Bend has no tactics. The ∀-statement _is_ proven in Lean
    (`protocolFee_add_amountAfterFee`).
 3. **SDK liquidity selection**: `Position.fromAmounts` (used at
    `v4-liquidity.ts:107-115`, `v3-liquidity.ts:153-160`) picks
@@ -188,14 +188,14 @@ Stated as propositions/definitions only — **not** proven, and no
    internally in `@uniswap/v4-sdk`/`v3-sdk`, which are **not
    vendored in this repo** (no `node_modules` in the worktree), so
    that formula could not be mirrored line-by-line. The repo-side
-   facts *are* modelled: `useFullPrecision: true` at both call
+   facts _are_ modelled: `useFullPrecision: true` at both call
    sites, and the resulting `liquidityDelta` range check
    (`0 < Δ ≤ 2^127−1`, `v4-liquidity.ts:116`).
 4. **`getTickAtSqrtPrice` as a function** is not implemented —
    only its domain (`ValidSqrtPrice`) is modelled. Its log
    approximation (`TickMath.sol:121-237`) is the other half of
    blocker 1. Note the domain asymmetry is spec-relevant already:
-   `MAX_SQRT_PRICE` (image of MAX_TICK) is *excluded* (`:124`).
+   `MAX_SQRT_PRICE` (image of MAX_TICK) is _excluded_ (`:124`).
 5. **Overflow preconditions** excluded by unbounded `Nat`:
    protocol fee `gross·10` must fit uint256 (`AetherRouter.sol:595`
    plain `*`); `getNextSqrtPriceFromAmount0RoundingUp` fallback

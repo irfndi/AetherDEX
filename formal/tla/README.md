@@ -41,11 +41,11 @@ verified against the upstream README and crates.io instead. Exit codes:
 
 ## Specs
 
-| Spec | Invariant (promise) | Fixed variant must | Buggy variant must |
-| --- | --- | --- | --- |
-| `KeeperTriggerSafety.tla` | `NoUnsafeExecution`: keeper executes only when spot **and** TWAP breach, the TWAP reading is fresh, and ≥2 observations back it | pass | violate `NoUnsafeExecution` |
-| `TwapBuffer.tla` | `StrictlyIncreasingTs`, `CumulativeConsistent`, `CountBounded`, `HeadBounded`: stored timestamps strictly increase, each cumulative delta is `prevTick * elapsed`, ≤ CAP entries, head in bounds | pass | violate `StrictlyIncreasingTs` |
-| `RebalanceAtomicity.tla` | `NoStranded`, `NotBothAlive`, `RemintedHasNewPosition`: proceeds never stranded without a live position | pass | violate `NoStranded` |
+| Spec                      | Invariant (promise)                                                                                                                                                                              | Fixed variant must | Buggy variant must             |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------ | ------------------------------ |
+| `KeeperTriggerSafety.tla` | `NoUnsafeExecution`: keeper executes only when spot **and** TWAP breach, the TWAP reading is fresh, and ≥2 observations back it                                                                  | pass               | violate `NoUnsafeExecution`    |
+| `TwapBuffer.tla`          | `StrictlyIncreasingTs`, `CumulativeConsistent`, `CountBounded`, `HeadBounded`: stored timestamps strictly increase, each cumulative delta is `prevTick * elapsed`, ≤ CAP entries, head in bounds | pass               | violate `StrictlyIncreasingTs` |
+| `RebalanceAtomicity.tla`  | `NoStranded`, `NotBothAlive`, `RemintedHasNewPosition`: proceeds never stranded without a live position                                                                                          | pass               | violate `NoStranded`           |
 
 Each spec takes one Boolean `.cfg` constant selecting fixed vs buggy behavior
 (`FixedMode` / `AtomicMode`), so the fixed/buggy difference is a small,
@@ -54,7 +54,7 @@ reviewable delta in the same module instead of a copied file.
 ## Fixed vs legacy (G2.5) — and a discrepancy to sync
 
 The brief for this directory (and `AGENTS.md` line 19 / plan §9 G2.5) describes
-the current oracle as sampling per-swap *execution* prices, which is unsafe.
+the current oracle as sampling per-swap _execution_ prices, which is unsafe.
 At HEAD (`8b1299f94`) that is no longer what the code does:
 `packages/contracts/src/hook/AetherHook.sol` already samples the pool's
 terminal spot tick from `slot0` (lines 29–36, 192–198), time-weights it in
@@ -109,7 +109,7 @@ Idle → Reminted; the buggy variant is where the behavior lives).
 
 ## Limitations (what these models do not prove)
 
-- They verify the *models*, not byte-for-byte equivalence with the Solidity/
+- They verify the _models_, not byte-for-byte equivalence with the Solidity/
   TypeScript. Conformance of a real execution trace against a spec
   (`everystate conform`) is possible future work, not done here.
 - Scale abstractions: buffer CAP = 4 (on-chain 1024), prices 0..3, streak ≥ 2
