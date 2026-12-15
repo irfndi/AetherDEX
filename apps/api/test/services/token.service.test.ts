@@ -11,7 +11,7 @@
  */
 
 import { Effect, Layer } from "effect"
-import { SqlClient } from "effect/unstable/sql"
+import { SqlClient } from "effect/sql"
 import { describe, expect, it } from "vitest"
 import { TokenService, TokenServiceDeps, TokenServiceLive, TokenWriteError } from "../../src/services/token.service"
 

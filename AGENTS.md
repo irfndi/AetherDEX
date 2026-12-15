@@ -82,8 +82,8 @@
 ### Backend (`apps/api/`)
 
 - Cloudflare Workers (compatibility_date: 2026-06-29)
-- Hono 4 (HTTP routing) + **Effect TS v4 (beta-accepted)** — business logic, DI via `Layer`, typed errors (`Data.TaggedError`), structured concurrency
-- **Effect v4 rules**: single shared version across all `@effect/*` (`effect@4.x` + `@effect/sql-d1@4.x` + `@effect/vitest@4.x`, …); `@effect/platform`/`@effect/rpc` consolidated into core `effect`; `Effect.Service` → `Context.Service` with explicit `Layer.effect(this, this.make)`; `Effect.catchAll` → `Effect.catch`; Yieldables need `.asEffect()`; `sql` is an unstable module (`effect/unstable/sql`). Keep Effect v3 as a documented fallback until GA.
+- Hono 4 (HTTP routing) + **Effect TS v4 GA (`4.2.1`, deliberate single-version pin)** — business logic, DI via `Layer`, typed errors (`Data.TaggedError`), structured concurrency
+- **Effect v4 rules**: single shared version across all `@effect/*` (`effect@4.2.1` + `@effect/sql-d1@4.2.1` + `@effect/vitest@4.2.1`, …); `@effect/platform`/`@effect/rpc` consolidated into core `effect`; `Effect.Service` → `Context.Service` with explicit `Layer.effect(this, this.make)`; `Effect.catchAll` → `Effect.catch`; Yieldables need `.asEffect()`; `sql`/`rpc` imports are `effect/sql` / `effect/rpc` (GA dropped the `effect/unstable/*` segment).
 - @effect/sql-d1 (D1 queries)
 - Hand-rolled Hono+Effect bridge in `apps/api/src/lib/effect-bridge.ts` (`runEffect` runs fully-provided Effect programs; the npm package `@hono/effect` does not exist — registry 404, see `effect-bridge.ts:4-8`) — **all HTTP routes go through Effect services** (no raw `c.env.DB.prepare()`)
 - **@effect/rpc** — typed end-to-end API contract (shared Schema; server handlers via `apps/api/src/lib/effect-bridge.ts`, TanStack-Query client resolver)
