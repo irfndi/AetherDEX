@@ -28,10 +28,24 @@ describe("DexScreenerChart", () => {
     }
   })
 
+  it("maps Robinhood Chain (4663) to the robinhood DexScreener slug", () => {
+    const { container } = render(<DexScreenerChart tokenAddress={ADDRESS} chainId={4663} />)
+    expect(container.querySelector("iframe")?.getAttribute("src")).toBe(
+      `https://dexscreener.com/robinhood/${ADDRESS}?embed=1&theme=dark&chart=smart&chartType=mc`,
+    )
+  })
+
+  it("shows a labelled loading state until the iframe loads", () => {
+    render(<DexScreenerChart tokenAddress={ADDRESS} />)
+    expect(screen.getByText(/Loading chart from DexScreener/)).toBeDefined()
+    expect(screen.getByRole("status", { name: "Loading chart" })).toBeDefined()
+  })
+
   it("renders an error state instead of an iframe for an unknown chainId", () => {
     const { container } = render(<DexScreenerChart tokenAddress={ADDRESS} chainId={137} />)
     expect(container.querySelector("iframe")).toBeNull()
     expect(screen.getByText("Unsupported chain")).toBeDefined()
+    expect(screen.getByText(/not available for this chain yet/)).toBeDefined()
   })
 
   it("rejects a tokenAddress containing URL-injection characters", () => {

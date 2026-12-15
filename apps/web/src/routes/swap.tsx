@@ -10,7 +10,15 @@ import { Card, CardBody } from "../components/ui/Card"
 import { requestWalletConnect } from "../components/WalletConnect"
 import { useSiweAuth } from "../hooks/useSiweAuth"
 import { useTokenBalance } from "../hooks/useTokenBalance"
-import { amountExceedsBalance, formatAmount, quoteErrorMessage, type SwapQuote } from "../lib/swap"
+import {
+  amountExceedsBalance,
+  formatAmount,
+  humanizeSwapError,
+  isHighPriceImpact,
+  quoteErrorMessage,
+  quoteSecondsRemaining,
+  type SwapQuote,
+} from "../lib/swap"
 
 export const Route = createFileRoute("/swap")({
   component: SwapPage,
@@ -58,6 +66,9 @@ export function SwapPage() {
   const [txHash, setTxHash] = useState<`0x${string}` | undefined>(undefined)
   const [recordError, setRecordError] = useState<string | null>(null)
   const [recordPending, setRecordPending] = useState(false)
+  const [nowMs, setNowMs] = useState(() => Date.now())
+  const [ackHighImpact, setAckHighImpact] = useState(false)
+  const [ackQuoteKey, setAckQuoteKey] = useState<string | null>(null)
   const recordPayloadRef = useRef<RecordSwapPayload | null>(null)
 
   const { data: walletClient } = useWalletClient()
@@ -118,6 +129,30 @@ export function SwapPage() {
     }
   }, [tokenIn, tokenOut, amountIn, slippage, quoteNonce])
 
+  // Tick once a second while a quote is on screen so its countdown is real,
+  // and make any high-impact acknowledgement belong to one specific quote.
+  const quoteExpiresAt = quote?.expiresAt
+  useEffect(() => {
+    if (quoteExpiresAt === undefined) return
+    setNowMs(Date.now())
+    const timer = setInterval(() => setNowMs(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [quoteExpiresAt])
+
+  // An acknowledgement belongs to one quote identity; a new quote resets it.
+  const currentQuoteKey = quote ? `${quote.expiresAt}:${quote.amountOut}` : null
+  if (ackQuoteKey !== currentQuoteKey) {
+    setAckQuoteKey(currentQuoteKey)
+    setAckHighImpact(false)
+  }
+
+  const handleAmountChange = (value: string) => {
+    setAmountIn(value)
+    if (swapState === "success" || swapState === "idle") {
+      setTxHash(undefined)
+    }
+  }
+
   const handleSwitchTokens = () => {
     const prev = tokenIn
     setTokenIn(tokenOut)
@@ -129,7 +164,7 @@ export function SwapPage() {
     if (!quote || !tokenIn || !tokenOut) return
 
     if (isQuoteExpired(quote)) {
-      setQuoteError("Quote expired — refreshing…")
+      setQuoteError("Quote expired. Fetching a new quote…")
       setQuoteNonce((n) => n + 1)
       return
     }
@@ -167,7 +202,7 @@ export function SwapPage() {
       setSwapState("pending")
     } catch (err) {
       setSwapState("error")
-      setQuoteError(err instanceof Error ? err.message : String(err))
+      setQuoteError(humanizeSwapError(err))
     }
   }
 
@@ -250,7 +285,10 @@ export function SwapPage() {
     return () => clearTimeout(timer)
   }, [isConfirmed, swapState, txHash, quote, tokenIn, tokenOut, authToken, receipt, publicClient, recordSwap])
 
-  const isQuoteValid = quote !== null && quoteError === null && !quoteLoading
+  const secondsRemaining = quote ? quoteSecondsRemaining(quote.expiresAt, nowMs) : 0
+  const quoteExpired = quote !== null && secondsRemaining <= 0
+  const highPriceImpact = quote !== null && isHighPriceImpact(quote)
+  const needsHighImpactAck = highPriceImpact && !quoteExpired && !ackHighImpact
   const needsAuth = isConnected && !isAuthenticated
 
   // Real wallet balances (B3): a fetched balance only — never a fabricated
@@ -275,7 +313,8 @@ export function SwapPage() {
         </span>
       )
     }
-    if (swapState === "error") return "Swap failed — try again"
+    if (swapState === "error") return "Swap failed. Try again"
+    if (quoteExpired && !quoteLoading) return "Refresh quote"
     if (quoteLoading) return "Fetching quote…"
     return `Swap ${tokenIn?.symbol ?? "?"} → ${tokenOut?.symbol ?? "?"}`
   })()
@@ -285,22 +324,44 @@ export function SwapPage() {
       <Card className="contour relative overflow-hidden">
         <CardBody>
           <div className="flex flex-col gap-4">
-            <div className="flex items-center justify-between">
-              <h2 className="font-display text-xl font-medium tracking-tight text-base-content">Swap</h2>
-              <div className="dropdown dropdown-end">
-                <button type="button" tabIndex={0} className="btn btn-ghost btn-sm btn-circle" aria-label="Settings">
-                  <Settings2 className="size-4" />
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <h1 className="font-display text-xl font-medium tracking-tight text-base-content">Swap</h1>
+                <p className="mt-1 text-sm text-base-content/60">
+                  Exchange tokens at a quoted rate. Your wallet signs the swap, and AetherDEX never holds your coins.
+                </p>
+              </div>
+              <div className="dropdown dropdown-end shrink-0">
+                <button
+                  type="button"
+                  tabIndex={0}
+                  className="btn btn-ghost btn-sm min-h-11 gap-1 px-2"
+                  aria-label="Settings"
+                  aria-haspopup="menu"
+                >
+                  <Settings2 className="size-4" aria-hidden="true" />
+                  <span aria-hidden="true" className="tabular-nums">
+                    {slippage.toFixed(1)}%
+                  </span>
                 </button>
                 {/* biome-ignore lint/a11y/noNoninteractiveTabindex: DaisyUI dropdown requires tabIndex for keyboard navigation */}
-                <ul tabIndex={0} className="dropdown-content menu bg-base-200 rounded-box z-10 w-56 p-2 shadow">
-                  <li className="menu-title">Slippage tolerance</li>
+                <ul tabIndex={0} className="dropdown-content menu z-10 w-56 rounded-box bg-base-200 p-2 shadow">
+                  <li className="menu-title">Slippage tolerance: {slippage.toFixed(1)}%</li>
                   {SLIPPAGE_OPTIONS.map((s) => (
                     <li key={s}>
-                      <button type="button" onClick={() => setSlippage(s)} className={slippage === s ? "active" : ""}>
+                      <button
+                        type="button"
+                        onClick={() => setSlippage(s)}
+                        aria-pressed={slippage === s}
+                        className={slippage === s ? "active" : ""}
+                      >
                         {s.toFixed(1)}%
                       </button>
                     </li>
                   ))}
+                  <li className="px-3 py-2 text-xs text-base-content/60">
+                    Minimum received follows this tolerance. A wider tolerance accepts a worse execution price.
+                  </li>
                 </ul>
               </div>
             </div>
@@ -308,12 +369,15 @@ export function SwapPage() {
             <SwapAmountField
               label="You pay"
               value={amountIn}
-              onChange={setAmountIn}
+              onChange={handleAmountChange}
               token={tokenIn}
               onTokenChange={setTokenIn}
               placeholder="0.0"
               balance={tokenInBalance.formatted}
               balanceState={tokenInBalance.status}
+              onMax={tokenInBalance.formatted ? () => handleAmountChange(tokenInBalance.formatted ?? "") : undefined}
+              onBalanceRetry={tokenInBalance.refetch}
+              error={insufficientBalance && tokenIn ? `Insufficient ${tokenIn.symbol} balance` : undefined}
             />
 
             <div className="-my-2 flex justify-center">
@@ -321,15 +385,10 @@ export function SwapPage() {
                 type="button"
                 onClick={handleSwitchTokens}
                 disabled={!tokenIn || !tokenOut}
-                className="btn btn-circle btn-sm btn-ghost transition-transform active:scale-90"
+                className="btn btn-circle btn-sm btn-ghost min-h-11 min-w-11"
                 aria-label="Switch tokens"
               >
-                <span
-                  className="flex transition-transform duration-300"
-                  style={{ transform: tokenIn && tokenOut ? "rotate(180deg)" : "rotate(0deg)" }}
-                >
-                  <ArrowDown className="size-4" />
-                </span>
+                <ArrowDown className="size-4" aria-hidden="true" />
               </button>
             </div>
 
@@ -345,18 +404,56 @@ export function SwapPage() {
               readOnly
               balance={tokenOutBalance.formatted}
               balanceState={tokenOutBalance.status}
+              onBalanceRetry={tokenOutBalance.refetch}
             />
 
-            {isQuoteValid && quote && tokenIn && tokenOut ? (
+            {quoteLoading && tokenIn && tokenOut && amountIn ? (
+              <div className="rounded-xl border hairline bg-base-200/70 p-3" aria-busy="true">
+                <p className="flex items-center gap-2 text-sm text-base-content/70" role="status">
+                  <span className="loading loading-spinner loading-sm" aria-hidden="true" />
+                  Fetching a quote for this pair…
+                </p>
+                <div className="mt-3 space-y-2" aria-hidden="true">
+                  <div className="skeleton h-4 w-full" />
+                  <div className="skeleton h-4 w-5/6" />
+                  <div className="skeleton h-4 w-2/3" />
+                </div>
+              </div>
+            ) : quote && tokenIn && tokenOut ? (
               <div className="animate-fade-in overflow-hidden rounded-xl border hairline bg-base-200/70 p-3 text-sm">
-                <QuoteDetails quote={quote} tokenIn={tokenIn} tokenOut={tokenOut} />
+                <QuoteDetails quote={quote} tokenIn={tokenIn} tokenOut={tokenOut} now={nowMs} />
+              </div>
+            ) : null}
+
+            {needsHighImpactAck ? (
+              <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-warning/50 bg-warning/10 p-3 text-sm">
+                <input
+                  type="checkbox"
+                  className="checkbox checkbox-warning mt-0.5"
+                  checked={ackHighImpact}
+                  onChange={(e) => setAckHighImpact(e.target.checked)}
+                />
+                <span>
+                  I understand this quote has price impact above 5%, so it may execute at a much worse rate and could be
+                  exposed to sandwich trades.
+                </span>
+              </label>
+            ) : null}
+
+            {quoteExpired && !quoteLoading && !quoteError ? (
+              <div className="alert alert-warning text-sm" role="alert">
+                <AlertCircle className="size-4 shrink-0" aria-hidden="true" />
+                <span>Quote expired. Refresh the quote before swapping so you sign against a current price.</span>
               </div>
             ) : null}
 
             {quoteError ? (
               <div className="alert alert-error text-sm" role="alert">
-                <AlertCircle className="size-4 shrink-0" />
-                <span>{quoteError}</span>
+                <AlertCircle className="size-4 shrink-0" aria-hidden="true" />
+                <span className="flex-1">{quoteError}</span>
+                <Button variant="outline" size="sm" onClick={() => setQuoteNonce((n) => n + 1)}>
+                  Retry quote
+                </Button>
               </div>
             ) : null}
 
@@ -364,13 +461,6 @@ export function SwapPage() {
               <div className="alert alert-error text-sm" role="alert">
                 <AlertCircle className="size-4 shrink-0" />
                 <span>{authError}</span>
-              </div>
-            ) : null}
-
-            {insufficientBalance && tokenIn ? (
-              <div className="alert alert-warning text-sm">
-                <AlertCircle className="size-4 shrink-0" />
-                <span>Insufficient {tokenIn.symbol} balance</span>
               </div>
             ) : null}
 
@@ -389,8 +479,9 @@ export function SwapPage() {
                 fullWidth
                 onClick={() => handleSwap()}
                 disabled={
-                  !isQuoteValid ||
-                  insufficientBalance ||
+                  quote === null ||
+                  quoteLoading ||
+                  (!quoteExpired && (quoteError !== null || insufficientBalance || needsHighImpactAck)) ||
                   swapState === "building" ||
                   swapState === "signing" ||
                   swapState === "pending" ||
@@ -401,9 +492,20 @@ export function SwapPage() {
                 {swapButtonLabel}
               </Button>
             )}
+            {txHash && swapState !== "building" && swapState !== "signing" && swapState !== "pending" ? (
+              <div className="alert alert-success text-sm" role="status">
+                <CheckCircle2 className="size-4 shrink-0" aria-hidden="true" />
+                <span className="min-w-0 flex-1">
+                  Swap confirmed. Transaction{" "}
+                  <span className="font-mono break-all">
+                    {txHash.slice(0, 10)}…{txHash.slice(-8)}
+                  </span>
+                </span>
+              </div>
+            ) : null}
             {recordError ? (
               <div className="alert alert-warning text-sm">
-                <AlertCircle className="size-4 shrink-0" />
+                <AlertCircle className="size-4 shrink-0" aria-hidden="true" />
                 <span className="flex-1">{recordError}</span>
                 <Button variant="primary" size="sm" onClick={() => recordSwap()} loading={recordPending}>
                   Retry

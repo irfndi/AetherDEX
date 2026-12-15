@@ -23,6 +23,8 @@ export interface TokenBalance {
   /** Raw smallest-unit balance for exact comparisons; only when "ready". */
   rawValue?: bigint
   decimals?: number
+  /** Re-run the underlying read; wired to the field's Retry action on error. */
+  refetch?: () => void
 }
 
 /** Minimal token shape the balance read needs (structural subset of Token). */
@@ -61,13 +63,29 @@ export function useTokenBalance(token: BalanceToken | null): TokenBalance {
 
   if (isNative) {
     if (nativeBalance.isPending || nativeBalance.isLoading) return { status: "loading" }
-    if (nativeBalance.isError || !nativeBalance.data) return { status: "error" }
+    if (nativeBalance.isError || !nativeBalance.data) {
+      return { status: "error", refetch: () => void nativeBalance.refetch() }
+    }
     const { value, decimals } = nativeBalance.data
-    return { status: "ready", formatted: formatUnits(value, decimals), rawValue: value, decimals }
+    return {
+      status: "ready",
+      formatted: formatUnits(value, decimals),
+      rawValue: value,
+      decimals,
+      refetch: () => void nativeBalance.refetch(),
+    }
   }
 
   if (erc20Balance.isPending || erc20Balance.isLoading) return { status: "loading" }
-  if (erc20Balance.isError || erc20Balance.data === undefined) return { status: "error" }
+  if (erc20Balance.isError || erc20Balance.data === undefined) {
+    return { status: "error", refetch: () => void erc20Balance.refetch() }
+  }
   const rawValue = erc20Balance.data
-  return { status: "ready", formatted: formatUnits(rawValue, token.decimals), rawValue, decimals: token.decimals }
+  return {
+    status: "ready",
+    formatted: formatUnits(rawValue, token.decimals),
+    rawValue,
+    decimals: token.decimals,
+    refetch: () => void erc20Balance.refetch(),
+  }
 }
