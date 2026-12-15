@@ -1,4 +1,3 @@
-import { useAppKit } from "@reown/appkit/react"
 import { type FormEvent, useState } from "react"
 import { encodeFunctionData, getAddress, isAddress, parseUnits } from "viem"
 import { useAccount, useChainId, usePublicClient, useSwitchChain, useWalletClient } from "wagmi"
@@ -23,6 +22,7 @@ import { RangeSelector } from "../RangeSelector"
 import { Button } from "../ui/Button"
 import { Card, CardBody } from "../ui/Card"
 import { Input } from "../ui/Input"
+import { requestWalletConnect } from "../WalletConnect"
 
 export interface Pool {
   poolId: string
@@ -79,7 +79,6 @@ interface LiquidityFormProps {
 }
 
 export function LiquidityForm({ pool, token0, token1 }: LiquidityFormProps) {
-  const { open } = useAppKit()
   const { address, isConnected } = useAccount()
   const publicClient = usePublicClient()
   const { data: walletClient } = useWalletClient()
@@ -118,7 +117,7 @@ export function LiquidityForm({ pool, token0, token1 }: LiquidityFormProps) {
     event.preventDefault()
     setSubmitted(true)
     if (!isConnected) {
-      open()
+      requestWalletConnect()
       return
     }
     if (isWrongChain) {
@@ -237,7 +236,7 @@ export function LiquidityForm({ pool, token0, token1 }: LiquidityFormProps) {
             {isConnected ? (
               <span className="font-mono text-xs">{walletName}</span>
             ) : (
-              <Button type="button" variant="outline" size="xs" onClick={() => open()}>
+              <Button type="button" variant="outline" size="xs" onClick={() => requestWalletConnect()}>
                 Connect
               </Button>
             )}

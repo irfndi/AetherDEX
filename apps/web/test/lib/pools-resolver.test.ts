@@ -45,7 +45,7 @@ describe("shared typed pools resolver", () => {
     ])
   })
 
-  it("decodes a valid payload through the shared PoolListResponseSchema", async () => {
+  it("accepts a valid payload matching the shared PoolListResponse shape", async () => {
     respondJson(validPayload)
     const result = await listPools(25)
     expect(result.count).toBe(1)
@@ -91,7 +91,7 @@ describe("shared typed pools resolver", () => {
     expect(url).toContain("filterToken=0xtok")
   })
 
-  it("rejects payloads that violate the shared schema", async () => {
+  it("rejects payloads that violate the shared Pool shape", async () => {
     respondJson({ pools: [{ not: "a pool" }], count: 1 })
     await expect(listPools()).rejects.toBeTruthy()
   })
