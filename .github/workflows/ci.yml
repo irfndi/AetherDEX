@@ -640,7 +640,7 @@ jobs:
           tar -xzf /tmp/echidna.tar.gz -C /tmp echidna
           sudo mv /tmp/echidna /usr/local/bin/echidna
           echo "Echidna version: $(echidna --version)"
-          pip3 install --no-cache-dir solc-select==1.2.0
+          pip3 install --no-cache-dir solc-select==1.2.0 crytic-compile==0.4.2
           solc-select install 0.8.36
           solc-select use 0.8.36
 
@@ -650,8 +650,10 @@ jobs:
         run: |
           set -euo pipefail
           # Fuzz the real harness via its config. Crytic-compile runs on the project root
-          # (.) so it reads foundry.toml for import/remapping resolution.
-          echidna . --config test/echidna/echidna.yaml --corpus-dir /tmp/echidna-corpus
+          # (.) so it reads foundry.toml for import/remapping resolution. --contract is
+          # required: Echidna 2.3.2 has no yaml key for target selection and would otherwise
+          # analyze the first crytic-exported contract (a lib contract with no bytecode).
+          echidna . --config test/echidna/echidna.yaml --contract AetherDEXEchidnaHarness --corpus-dir /tmp/echidna-corpus
 
   # ---------------------------------------------------------------------------
   # Required status gate. Every gating job is listed here — a job that is not
