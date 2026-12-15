@@ -13,7 +13,15 @@ One JSON object per line, through `logEvent()` in
 `src/observability/structured-log.ts`:
 
 ```json
-{"timestamp":"2026-12-13T00:00:00.000Z","level":"error","event":"invariant_violation","service":"api","invariant":"chain_id_match","actualChainId":1,"expectedChainId":11155111}
+{
+  "timestamp": "2026-12-13T00:00:00.000Z",
+  "level": "error",
+  "event": "invariant_violation",
+  "service": "api",
+  "invariant": "chain_id_match",
+  "actualChainId": 1,
+  "expectedChainId": 11155111
+}
 ```
 
 - Required: `timestamp` (ISO), `level` (`debug|info|warn|error`),
@@ -30,11 +38,11 @@ One JSON object per line, through `logEvent()` in
 
 ## Events
 
-| Event | Level | Meaning |
-|---|---|---|
-| `invariant_violation` | error | A runtime invariant on a money path broke; execution stopped at the assertion site |
-| `invariant_blocked_request` | error | `invariantGuard()` converted a violation into the generic 500 for a request |
-| (request lines in `index.ts`) | info/warn/error by status | method/path/status/durationMs — the pre-existing inline logger |
+| Event                         | Level                     | Meaning                                                                            |
+| ----------------------------- | ------------------------- | ---------------------------------------------------------------------------------- |
+| `invariant_violation`         | error                     | A runtime invariant on a money path broke; execution stopped at the assertion site |
+| `invariant_blocked_request`   | error                     | `invariantGuard()` converted a violation into the generic 500 for a request        |
+| (request lines in `index.ts`) | info/warn/error by status | method/path/status/durationMs — the pre-existing inline logger                     |
 
 Grep patterns that matter operationally:
 

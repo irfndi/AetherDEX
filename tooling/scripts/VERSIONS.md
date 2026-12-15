@@ -10,11 +10,14 @@ bump this file deliberately, in the same PR as the gate change.
 
 - Selection: `packageManager: bun@canary` + `oven-sh/setup-bun` with
   `bun-version: canary` — the dist-tag floats by design (AGENTS.md).
-- **Recorded pin line: `1.4.x`** — `.github/actions/setup` fails any run
+- **Recorded pin line: `1.5.x`** — `.github/actions/setup` fails any run
   whose resolved `bun --version` leaves this line, records the exact
   resolved build in the job summary, and keys the install cache by it.
 - Resolved locally 2026-12-13: `1.4.4` (`bun install --frozen-lockfile` OK).
-- Bump procedure: update the `1.4.*` case in
+  Canary floated to the 1.5 line by 2026-12-15 (agent-experience audit,
+  docs/research/agent-experience.md); pin bumped deliberately in the same
+  PR as the setup gate (this change).
+- Bump procedure: update the `1.5.*` case in
   `.github/actions/setup/action.yml` and this section in one PR.
 
 ## Runtime / tooling (root devDependencies, from bun.lock)
