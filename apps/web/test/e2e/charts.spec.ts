@@ -74,7 +74,9 @@ test.describe("token chart + price ticker", () => {
 
     await page.goto(`/charts/${WETH.address}`)
     await expect(page.getByRole("heading", { name: "Token chart" })).toBeVisible()
-    await expect(page.getByText("No pool data available for this token.")).toBeVisible()
+    await expect(page.getByText("Pool stats could not be loaded.")).toBeVisible()
+    await expect(page.getByText("The market data request failed. Your pool data is not affected.")).toBeVisible()
+    await expect(page.getByRole("button", { name: "Retry" })).toBeVisible()
     await expect(page.getByText("—", { exact: true }).first()).toBeVisible()
 
     expect(errors.pageErrors).toEqual([])

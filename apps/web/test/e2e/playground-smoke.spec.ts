@@ -50,13 +50,23 @@ test.describe("LP Playground smoke", () => {
     // The message renders twice (field error + page-level range error); either proves validation fired.
     await expect(page.getByText("Upper price must be greater than lower price.").first()).toBeVisible()
     await expect(page.getByText("Fix the highlighted fields to generate scenarios.")).toBeVisible()
-    await expect(page.getByText("Paper allocation")).toBeHidden()
+    // Invalid range: the allocation card stays visible with guidance instead of disappearing.
+    await expect(
+      page.getByText(
+        "Enter a valid position size and price range to see how the paper position splits between token0 and token1.",
+      ),
+    ).toBeVisible()
 
     // A preset repairs the range and the simulator comes back.
     await page.getByRole("button", { name: "Set range ±25% around current price" }).click()
     await expect(lowerInput).toHaveValue("0.75")
     await expect(upperInput).toHaveValue("1.25")
     await expect(page.getByText("Paper allocation")).toBeVisible()
+    await expect(
+      page.getByText(
+        "Enter a valid position size and price range to see how the paper position splits between token0 and token1.",
+      ),
+    ).toBeHidden()
     await expect(scenarioTable).toBeVisible()
   })
 })
