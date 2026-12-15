@@ -6,6 +6,7 @@ import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import {Errors} from "../lib/Errors.sol";
+import {ProtocolFee} from "./AetherRouter.sol";
 
 interface IV3SwapRouter {
     struct ExactInputSingleParams {
@@ -42,11 +43,33 @@ interface IV3PositionManager {
         returns (uint256 tokenId, uint128 liquidity, uint256 amount0, uint256 amount1);
 }
 
+/// @title AetherV3ZapExecutor
+/// @notice Single-sided v3 zap: pull one token, swap part of it, mint the canonical
+///         v3 position NFT directly to the caller.
+/// @dev Charges the same flat, IMMUTABLE protocol entry fee as {AetherRouter}
+///      ({PROTOCOL_FEE_BPS} = 10 bps = 0.1%, via the shared {ProtocolFee} library)
+///      on the gross zap deposit, transferred directly to the immutable {treasury}
+///      before the swap/mint. The router never retains fee balances and exposes NO
+///      admin surface to mutate the fee rate or the treasury. Positions mint via the
+///      canonical v3 NonfungiblePositionManager straight to `msg.sender`, so this
+///      path holds no position ledger and has no salt-collision surface.
 contract AetherV3ZapExecutor is ReentrancyGuard, Ownable {
     using SafeERC20 for IERC20;
 
+    /// @notice Flat protocol entry fee charged on zap deposits: 10 bps = 0.1%
+    /// @dev Hard-coded via the shared {ProtocolFee} library — deliberately NOT
+    ///      owner-adjustable, identical to AetherRouter.PROTOCOL_FEE_BPS.
+    uint24 public constant PROTOCOL_FEE_BPS = ProtocolFee.PROTOCOL_FEE_BPS;
+
+    /// @notice Immutable treasury that receives protocol entry fees via direct transfer
+    address public immutable treasury;
+
     IV3SwapRouter public immutable swapRouter;
     IV3PositionManager public immutable positionManager;
+
+    /// @notice Emitted when the flat protocol entry fee is transferred to the treasury
+    ///         on a zap deposit (same signature as AetherRouter.ProtocolFeeCharged)
+    event ProtocolFeeCharged(address indexed token, uint256 amount, address indexed treasury);
 
     event ZapExecuted(
         address indexed account,
@@ -74,15 +97,22 @@ contract AetherV3ZapExecutor is ReentrancyGuard, Ownable {
         uint256 deadline;
     }
 
-    constructor(IV3SwapRouter _swapRouter, IV3PositionManager _positionManager) Ownable(msg.sender) {
+    /// @param _swapRouter The canonical v3 swap router
+    /// @param _positionManager The canonical v3 NonfungiblePositionManager
+    /// @param _treasury Immutable recipient of the flat protocol entry fee (non-zero)
+    constructor(IV3SwapRouter _swapRouter, IV3PositionManager _positionManager, address _treasury) Ownable(msg.sender) {
         if (address(_swapRouter) == address(0) || address(_positionManager) == address(0)) revert Errors.ZeroAddress();
+        if (_treasury == address(0)) revert Errors.ZeroAddress();
         swapRouter = _swapRouter;
         positionManager = _positionManager;
+        treasury = _treasury;
     }
 
     /// @notice Execute a single-sided zap: pull one token, swap part of it, mint a position.
-    /// @dev Dust-tolerant: any token0/token1 balance already held by this contract (e.g. a
-    ///      1-wei donation) is snapshotted up front and left untouched. Only the DELTA this
+    /// @dev Charges the flat 0.1% protocol entry fee on the gross `amountIn` to the
+    ///      immutable treasury before the swap; `swapAmountIn` must fit the post-fee
+    ///      net deposit. Dust-tolerant: any token0/token1 balance already held by this
+    ///      contract (e.g. a 1-wei donation) is snapshotted up front and left untouched. Only the DELTA this
     ///      zap introduces is refunded to the caller, so pre-existing dust can never brick
     ///      the executor. Stranded balances stay recoverable via {rescueTokens}.
     function zap(SingleSidedZapParams calldata params)
@@ -104,6 +134,15 @@ contract AetherV3ZapExecutor is ReentrancyGuard, Ownable {
         tokenIn.safeTransferFrom(msg.sender, address(this), params.amountIn);
         if (tokenIn.balanceOf(address(this)) - balanceInBefore != params.amountIn) revert Errors.InvalidAmount();
 
+        // Charge the flat protocol entry fee on the gross deposit BEFORE the swap/mint
+        // (identical semantics to AetherRouter._chargeEntryFee); the net amount funds
+        // the swap + liquidity, so `swapAmountIn` must fit the post-fee deposit. The
+        // fee leaves for the treasury here, so the dust snapshot above is untouched
+        // and the refund delta below can never sweep the fee back to the caller.
+        (uint256 netAmountIn, uint256 entryFee) = ProtocolFee.chargeEntryFee(tokenIn, params.amountIn, treasury);
+        if (entryFee > 0) emit ProtocolFeeCharged(params.tokenIn, entryFee, treasury);
+        if (params.swapAmountIn > netAmountIn) revert Errors.InvalidAmount();
+
         tokenIn.forceApprove(address(swapRouter), params.swapAmountIn);
         amountOut = swapRouter.exactInputSingle(
             IV3SwapRouter.ExactInputSingleParams({
@@ -121,7 +160,7 @@ contract AetherV3ZapExecutor is ReentrancyGuard, Ownable {
             revert Errors.SlippageExceeded(params.minSwapAmountOut, amountOut);
         }
 
-        uint256 remainingInput = params.amountIn - params.swapAmountIn;
+        uint256 remainingInput = netAmountIn - params.swapAmountIn;
         uint256 amount0Desired = params.tokenIn == params.token0 ? remainingInput : amountOut;
         uint256 amount1Desired = params.tokenIn == params.token0 ? amountOut : remainingInput;
         token0.forceApprove(address(positionManager), amount0Desired);
