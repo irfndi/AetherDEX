@@ -73,14 +73,18 @@ test.describe("connected positions", () => {
     await expect(page.getByLabel("New lower tick")).toHaveValue("-1200")
     await expect(page.getByLabel("New upper tick")).toHaveValue("1200")
 
-    const positionsRequest = api.requests.find((r) => r.pathname.includes("/users/"))
+    const positionsRequest = api.requests.find(
+      (r) => r.pathname.includes("/users/") && r.pathname.endsWith("/positions"),
+    )
     expect(positionsRequest?.pathname).toContain(TEST_ADDRESS)
     expect(positionsRequest?.status).toBe(200)
 
     await page.getByRole("button", { name: "Prepare rebalance intent" }).click()
     await expect(page.getByText(/Intent prepared locally/)).toBeVisible()
     await expect(page.getByText("Execution sequence")).toBeVisible()
-    await expect(page.getByText("Unavailable", { exact: true })).toBeVisible()
+    await expect(
+      page.getByText("Execution sequence").locator("..").getByText("Unavailable", { exact: true }),
+    ).toBeVisible()
 
     expect(errors.pageErrors).toEqual([])
   })

@@ -293,6 +293,11 @@ export async function installMockApi(page: Page, overrides: MockApiOverrides = {
       return respond(200, { positions })
     }
 
+    if (path.startsWith("/tp-sl/users/")) {
+      // Positions page mounts the TP/SL panel for the signed-in user (#368).
+      return respond(200, { orders: [] })
+    }
+
     return respond(404, { error: `unmocked ${request.method()} ${path}` })
   })
 
