@@ -7,8 +7,10 @@ import { SwapAmountField } from "../components/swap/SwapAmountField"
 import type { Token } from "../components/TokenSearch"
 import { Button } from "../components/ui/Button"
 import { Card, CardBody } from "../components/ui/Card"
+import { requestWalletConnect } from "../components/WalletConnect"
 import { useSiweAuth } from "../hooks/useSiweAuth"
-import { formatAmount, type SwapQuote } from "../lib/swap"
+import { useTokenBalance } from "../hooks/useTokenBalance"
+import { amountExceedsBalance, formatAmount, quoteErrorMessage, type SwapQuote } from "../lib/swap"
 
 export const Route = createFileRoute("/swap")({
   component: SwapPage,
@@ -40,9 +42,9 @@ export function isQuoteExpired(quote: SwapQuote, now = Date.now()): boolean {
 
 const API_URL = import.meta.env.VITE_API_URL ?? "http://localhost:8080/api/v1"
 
-function SwapPage() {
+export function SwapPage() {
   const { isConnected, address } = useAccount()
-  const { isAuthenticated, signIn, token: authToken, loading: authLoading } = useSiweAuth()
+  const { isAuthenticated, signIn, token: authToken, loading: authLoading, error: authError } = useSiweAuth()
 
   const [tokenIn, setTokenIn] = useState<Token | null>(null)
   const [tokenOut, setTokenOut] = useState<Token | null>(null)
@@ -89,8 +91,11 @@ function SwapPage() {
       })
 
       fetch(`${API_URL}/quote?${params}&nonce=${quoteNonce}`, { signal: controller.signal })
-        .then((res) => {
-          if (!res.ok) throw new Error(`HTTP ${res.status}`)
+        .then(async (res) => {
+          if (!res.ok) {
+            const body: unknown = await res.json().catch(() => null)
+            throw new Error(quoteErrorMessage(res.status, body))
+          }
           return res.json()
         })
         .then((data: SwapQuote) => {
@@ -248,6 +253,16 @@ function SwapPage() {
   const isQuoteValid = quote !== null && quoteError === null && !quoteLoading
   const needsAuth = isConnected && !isAuthenticated
 
+  // Real wallet balances (B3): a fetched balance only — never a fabricated
+  // zero. The insufficient-funds guard blocks submit before any signing.
+  const tokenInBalance = useTokenBalance(tokenIn)
+  const tokenOutBalance = useTokenBalance(tokenOut)
+  const insufficientBalance =
+    tokenIn !== null &&
+    tokenInBalance.status === "ready" &&
+    tokenInBalance.rawValue !== undefined &&
+    amountExceedsBalance(amountIn, tokenInBalance.decimals ?? tokenIn.decimals, tokenInBalance.rawValue)
+
   const swapButtonLabel = (() => {
     if (swapState === "building") return "Building transaction…"
     if (swapState === "signing") return "Confirm in wallet…"
@@ -297,6 +312,8 @@ function SwapPage() {
               token={tokenIn}
               onTokenChange={setTokenIn}
               placeholder="0.0"
+              balance={tokenInBalance.formatted}
+              balanceState={tokenInBalance.status}
             />
 
             <div className="-my-2 flex justify-center">
@@ -326,6 +343,8 @@ function SwapPage() {
               onTokenChange={setTokenOut}
               placeholder="0.0"
               readOnly
+              balance={tokenOutBalance.formatted}
+              balanceState={tokenOutBalance.status}
             />
 
             {isQuoteValid && quote && tokenIn && tokenOut ? (
@@ -335,14 +354,28 @@ function SwapPage() {
             ) : null}
 
             {quoteError ? (
-              <div className="alert alert-error text-sm">
+              <div className="alert alert-error text-sm" role="alert">
                 <AlertCircle className="size-4 shrink-0" />
                 <span>{quoteError}</span>
               </div>
             ) : null}
 
+            {authError ? (
+              <div className="alert alert-error text-sm" role="alert">
+                <AlertCircle className="size-4 shrink-0" />
+                <span>{authError}</span>
+              </div>
+            ) : null}
+
+            {insufficientBalance && tokenIn ? (
+              <div className="alert alert-warning text-sm">
+                <AlertCircle className="size-4 shrink-0" />
+                <span>Insufficient {tokenIn.symbol} balance</span>
+              </div>
+            ) : null}
+
             {!isConnected ? (
-              <Button variant="primary" size="lg" fullWidth>
+              <Button variant="primary" size="lg" fullWidth onClick={() => requestWalletConnect()}>
                 Connect Wallet
               </Button>
             ) : needsAuth ? (
@@ -357,6 +390,7 @@ function SwapPage() {
                 onClick={() => handleSwap()}
                 disabled={
                   !isQuoteValid ||
+                  insufficientBalance ||
                   swapState === "building" ||
                   swapState === "signing" ||
                   swapState === "pending" ||

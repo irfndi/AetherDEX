@@ -102,6 +102,16 @@ Fee (`Fee.lean`):
 - `protocolFee_eq_zero_iff`: fee = 0 ↔ gross < 1000 base units.
 - `protocolFee_le_ideal_cross`: `fee·10000 ≤ gross·10` (never > 0.1%).
 - `protocolFee_mono`, `amountAfterFee_mono`: both sides monotone.
+- Aggregate over charge lists (added 2026-12-15):
+  `totalProtocolFee_add_totalAmountAfterFee` — Σfee + Σnet = Σgross over
+  any number of per-token charges (the treasury-balance statement; router
+  double-sided charges are two list elements, `AetherRouter.sol:253-254`),
+  `totalProtocolFee_le_sum`, `totalProtocolFee_eq_zero_of_all_lt`, and the
+  two-token specialisations `doubleSided_conservation`,
+  `doubleSided_fee_le`, `doubleSided_no_fee_below_1000`. The intended v3 zap
+  would be a one-element list through the same `protocolFee`; today's
+  `AetherV3ZapExecutor` charges nothing — see
+  `formal/tla/EntryFeeConservation.tla` for that gap, modelled not hidden.
 
 Tick (`Tick.lean`):
 
@@ -151,6 +161,8 @@ Tick → sqrtPriceX96 / priceX18 / inverseX18 (`AetherHook.sol:434-452`):
 Fee (`gross → fee, net`): 0→0,0 · 999→0,999 · 1000→1,999 ·
 1999→1,1998 · 123456789→123456,123333333 ·
 10¹⁸→1000000000000000,999000000000000000.
+Aggregate (`grosses → total fee, total net`, added 2026-12-15):
+[1000, 999]→1,1998 · [1999, 2000]→3,3996 (both `by decide` in Fixtures).
 
 Liquidity deltas, L=1,000,000, tick 0→1000 sqrt prices
 (exact amount0 ≈ 48768.198, amount1 ≈ 51268.468):

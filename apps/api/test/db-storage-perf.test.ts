@@ -21,11 +21,12 @@ import m0008 from "../migrations/0008_tp_sl_onchain_order_id.sql?raw"
 import m0009 from "../migrations/0009_unique_tp_sl_onchain_order_id.sql?raw"
 import m0010 from "../migrations/0010_token_list_source.sql?raw"
 import m0011 from "../migrations/0011_storage_read_amplification.sql?raw"
+import m0012 from "../migrations/0012_profitability_retention.sql?raw"
 import { makeDbLayer } from "../src/db/client"
 import { pruneStalePriceCache } from "../src/db/prune"
 import { getTransactionsByUser } from "../src/db/queries"
 
-const MIGRATIONS = [m0001, m0002, m0003, m0004, m0005a, m0005b, m0006, m0007, m0008, m0009, m0010, m0011]
+const MIGRATIONS = [m0001, m0002, m0003, m0004, m0005a, m0005b, m0006, m0007, m0008, m0009, m0010, m0011, m0012]
 
 const splitStatements = (script: string): string[] =>
   script

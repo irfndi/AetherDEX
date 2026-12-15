@@ -1,13 +1,15 @@
+import { useQuery } from "@tanstack/react-query"
 import { createFileRoute } from "@tanstack/react-router"
 import { type FormEvent, useEffect, useMemo, useState } from "react"
 import { useAccount } from "wagmi"
 import { PageHeading } from "../components/positions/PageHeading"
 import { PositionValue } from "../components/positions/PositionValue"
+import { TpSlOrdersSection, TpSlPanel } from "../components/tpsl/TpSlPanel"
 import { Card, CardBody, CardTitle } from "../components/ui/Card"
 import { Input } from "../components/ui/Input"
 import { PageHeader } from "../components/ui/PageHeader"
 import { requestWalletConnect } from "../components/WalletConnect"
-import { API_URL, isRecord } from "../lib/api"
+import { API_URL, fetchTokenByAddress, isRecord } from "../lib/api"
 import { PROTOCOL_FEE_PERCENT_LABEL } from "../lib/protocol-fee"
 import {
   buildRebalanceIntent,
@@ -15,6 +17,7 @@ import {
   type RebalancePosition,
   validateRebalanceForm,
 } from "../lib/rebalance"
+import { fetchPoolForTpSl } from "../lib/tp-sl-api"
 
 export const Route = createFileRoute("/positions")({
   component: PositionsPage,
@@ -99,6 +102,28 @@ function PositionsPage() {
     () => (validation.valid && selectedPosition ? buildRebalanceIntent(selectedPosition, values) : null),
     [validation.valid, selectedPosition, values],
   )
+  // TP/SL needs the selected position's PoolKey + token decimals, which the
+  // positions index does not carry; load them like the pool detail page does.
+  const tpSlPoolQuery = useQuery({
+    queryKey: ["position-pool", selectedPosition?.poolId ?? ""],
+    queryFn: ({ signal }) =>
+      selectedPosition ? fetchPoolForTpSl(selectedPosition.poolId, signal) : Promise.resolve(null),
+    enabled: selectedPosition !== null,
+    staleTime: 30_000,
+  })
+  const tpSlPool = tpSlPoolQuery.data ?? null
+  const tpToken0Query = useQuery({
+    queryKey: ["token", tpSlPool?.token0Address],
+    queryFn: ({ signal }) => (tpSlPool ? fetchTokenByAddress(tpSlPool.token0Address, signal) : Promise.resolve(null)),
+    enabled: tpSlPool !== null,
+    staleTime: 60_000,
+  })
+  const tpToken1Query = useQuery({
+    queryKey: ["token", tpSlPool?.token1Address],
+    queryFn: ({ signal }) => (tpSlPool ? fetchTokenByAddress(tpSlPool.token1Address, signal) : Promise.resolve(null)),
+    enabled: tpSlPool !== null,
+    staleTime: 60_000,
+  })
 
   useEffect(() => {
     if (!isConnected || !address) {
@@ -198,6 +223,7 @@ function PositionsPage() {
             </p>
           </CardBody>
         </Card>
+        {address ? <TpSlOrdersSection userAddress={address} /> : null}
       </div>
     )
   }
@@ -363,6 +389,20 @@ function PositionsPage() {
           </CardBody>
         </Card>
       </div>
+
+      {address ? (
+        <TpSlPanel
+          userAddress={address}
+          selectedPoolId={selectedPosition.poolId}
+          pool={tpSlPool}
+          poolPending={tpSlPoolQuery.isPending}
+          poolError={tpSlPoolQuery.isError ? "The pool index could not be loaded for this position." : null}
+          onRetryPool={() => void tpSlPoolQuery.refetch()}
+          token0={tpToken0Query.data ?? null}
+          token1={tpToken1Query.data ?? null}
+          tokensPending={tpSlPool !== null && (tpToken0Query.isPending || tpToken1Query.isPending)}
+        />
+      ) : null}
     </div>
   )
 }

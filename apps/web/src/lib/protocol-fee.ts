@@ -1,17 +1,21 @@
 /**
  * AetherDEX Phase 4 protocol entry fee — client-side fee transparency helper.
  *
- * Mirrors `apps/api/src/lib/protocol-fee.ts` and the on-chain invariant in
- * `packages/contracts/src/router/AetherRouter.sol`: `PROTOCOL_FEE_BPS = 10`
- * (0.1%) is an IMMUTABLE constant with no admin setter, charged on liquidity
- * deposits ONLY (`addLiquidity` / `addLiquiditySingleSided`, on the gross
- * input pulled from the user). Swaps, `removeLiquidity`, rebalance, and TP/SL
- * execution stay protocol-fee-free, and LP pool swap fees accrue to LPs
- * separately.
+ * Mirrors `apps/api/src/lib/protocol-fee.ts` and the shared on-chain
+ * `ProtocolFee` library (`packages/contracts/src/router/AetherRouter.sol`),
+ * used identically by `AetherRouter` (v4 `addLiquidity` /
+ * `addLiquiditySingleSided`) AND `AetherV3ZapExecutor` (v3 single-sided
+ * `zap`, #365): `PROTOCOL_FEE_BPS = 10` (0.1%) is an IMMUTABLE constant with
+ * no admin setter, charged on the gross input of every liquidity deposit
+ * path above and sent directly to the immutable treasury BEFORE the
+ * swap/mint. Swaps, `removeLiquidity`, rebalance, and TP/SL execution stay
+ * protocol-fee-free, and LP pool swap fees accrue to LPs separately.
  *
- * Amount semantics any deposit integration must honor:
- *   - the router pulls the GROSS approved amount and splits off the fee itself,
- *     so calldata encodes gross amounts (never pre-deduct);
+ * Amount semantics any deposit integration must honor (both executors):
+ *   - the executor pulls the GROSS approved amount and splits off the fee
+ *     itself, so calldata encodes gross amounts (never pre-deduct); for a
+ *     single-sided zap the swap portion must fit the NET remainder
+ *     (`swapAmountIn <= amountAfterFee`, else the executor reverts);
  *   - estimates, expected outputs and the "what actually gets deposited"
  *     number shown to the user derive from the NET `amountAfterFee`.
  *
@@ -20,10 +24,13 @@
  * UI estimates on human-readable decimals only — never use it to size
  * on-chain amounts.
  */
-import { formatUnits } from "viem"
+import { formatUnits, parseUnits } from "viem"
 import { API_URL, isRecord } from "./api"
 
-/** Flat protocol entry fee, 10 bps = 0.1% — mirrors `AetherRouter.PROTOCOL_FEE_BPS`. */
+/**
+ * Flat protocol entry fee, 10 bps = 0.1% — mirrors the shared `ProtocolFee`
+ * library used by both `AetherRouter` and `AetherV3ZapExecutor`.
+ */
 export const PROTOCOL_FEE_BPS = 10 as const
 
 /** Fee as a percent value (0.1 = one tenth of a percent). */
@@ -32,7 +39,7 @@ export const PROTOCOL_FEE_PERCENT = 0.1 as const
 /** Human-readable fee label for UIs (`"0.1%"`). */
 export const PROTOCOL_FEE_PERCENT_LABEL = "0.1%" as const
 
-/** Operations the router charges the entry fee on. Everything else is fee-free. */
+/** Operations charged the entry fee: v4 router deposits and the v3 zap. Everything else is fee-free. */
 export const PROTOCOL_FEE_CHARGED_ON = "liquidity_deposits" as const
 
 const BPS_DENOMINATOR = 10_000
@@ -48,7 +55,8 @@ export interface ProtocolFeeComputed<Amount extends bigint | number> {
 
 /**
  * Compute the 10 bps protocol entry fee on a gross deposit amount in base
- * units. Integer division matches `AetherRouter._chargeEntryFee` exactly
+ * units. Integer division matches the shared `ProtocolFee.entryFee` (used by
+ * `AetherRouter` and `AetherV3ZapExecutor`) exactly
  * (fee floored, remainder = gross - fee, sub-bps inputs floor to zero).
  *
  * Use this for anything derived from or compared against on-chain amounts.
@@ -88,8 +96,46 @@ export function computeProtocolFeeDisplay(amount: number): ProtocolFeeComputed<n
 export function formatProtocolFeeAmount(rawAmount: bigint, decimals: number): string {
   const formatted = formatUnits(rawAmount, decimals)
   if (formatted === "0") return "0"
+  // Only trim fraction zeros: applying the regex to a bare integer eats
+  // significant trailing zeros ("10" → "1", "100" → "1").
+  if (!formatted.includes(".")) return formatted
   const trimmed = formatted.replace(/\.?0+$/, "")
   return trimmed.endsWith(".") ? `${trimmed}0` : trimmed
+}
+
+/** Display strings for a gross deposit amount: the entry fee and the net deposited. */
+export interface DepositFeeEstimate {
+  readonly fee: string
+  readonly net: string
+}
+
+/**
+ * Protocol entry fee estimate for a gross amount entered in a deposit form.
+ * Applies to BOTH deposit paths — the v4 router and the v3 zap executor
+ * charge the identical immutable 10 bps via the shared `ProtocolFee`
+ * library (`fee = floor(gross * 10 / 10_000)` to the treasury before
+ * swap/mint; the NET remainder funds the position), so there is deliberately
+ * no protocol parameter: a v3 deposit is sized from its post-fee net exactly
+ * like a v4 deposit. Bigint-exact when `decimals` are known; falls back to
+ * the display estimate for partial input (e.g. "12.") while typing.
+ * Returns null for empty/non-positive input.
+ */
+export function deriveDepositFeeEstimate(amount: string, decimals: number | null): DepositFeeEstimate | null {
+  const numeric = Number(amount)
+  if (!Number.isFinite(numeric) || numeric <= 0) return null
+  if (decimals !== null) {
+    try {
+      const { fee, amountAfterFee } = computeProtocolFee(parseUnits(amount.trim(), decimals))
+      return {
+        fee: formatProtocolFeeAmount(fee, decimals),
+        net: formatProtocolFeeAmount(amountAfterFee, decimals),
+      }
+    } catch {
+      // Partial input like "12." fails base-unit parsing; fall through to display math.
+    }
+  }
+  const display = computeProtocolFeeDisplay(numeric)
+  return { fee: String(display.fee), net: String(display.amountAfterFee) }
 }
 
 /**
@@ -107,8 +153,12 @@ export function formatProtocolFeeUsd(usdValue: number): string {
   return "$0.00"
 }
 
-/** Router deposit entry points that incur the protocol entry fee (API contract). */
-export const DEPOSIT_ESTIMATE_MODES = ["add_liquidity", "add_liquidity_single_sided"] as const
+/**
+ * Deposit entry points that incur the protocol entry fee (API contract):
+ * the v4 router modes plus the v3 zap (`AetherV3ZapExecutor.zap`, one gross
+ * input token, same shared-library fee).
+ */
+export const DEPOSIT_ESTIMATE_MODES = ["add_liquidity", "add_liquidity_single_sided", "v3_zap_single_sided"] as const
 export type DepositEstimateMode = (typeof DEPOSIT_ESTIMATE_MODES)[number]
 
 /** One gross deposit input line for {@link fetchDepositEstimate}. */

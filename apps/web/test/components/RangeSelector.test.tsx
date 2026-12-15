@@ -66,6 +66,52 @@ describe("RangeSelector", () => {
     expect(heights.some((style) => style.includes("height: 100%"))).toBe(true)
   })
 
+  it("says the verified window is empty instead of rendering blank bars for an all-zero distribution", () => {
+    const { container } = render(
+      <RangeSelector
+        currentTick={0}
+        tickSpacing={60}
+        lowerTick={-600}
+        upperTick={600}
+        liquidityDistribution={Array.from({ length: 49 }, () => 0)}
+        onChange={vi.fn()}
+      />,
+    )
+    expect(screen.getByText("No active liquidity in this range")).toBeDefined()
+    expect(screen.queryByText("Pool depth data unavailable")).toBeNull()
+    expect(container.querySelectorAll('[aria-label="Pool liquidity depth"] > span')).toHaveLength(0)
+  })
+
+  it("marks the current tick position inside the window", () => {
+    const { container } = render(
+      <RangeSelector currentTick={0} tickSpacing={60} lowerTick={-600} upperTick={600} onChange={vi.fn()} />,
+    )
+    const marker = container.querySelector("[data-current-tick-marker]")
+    expect(marker).not.toBeNull()
+    // window [-1440, 1440]; current 0 sits at 50%.
+    expect(marker?.getAttribute("style")).toContain("left: 50%")
+  })
+
+  it("shows price equivalents beside tick readouts when token decimals are provided", () => {
+    render(
+      <RangeSelector
+        currentTick={0}
+        tickSpacing={60}
+        lowerTick={0}
+        upperTick={60}
+        token0Decimals={18}
+        token1Decimals={18}
+        onChange={vi.fn()}
+      />,
+    )
+    expect(screen.getByText(/Lower 0 · 1/)).toBeDefined()
+  })
+
+  it("omits price equivalents when token decimals are not provided", () => {
+    render(<RangeSelector currentTick={0} tickSpacing={60} lowerTick={0} upperTick={60} onChange={vi.fn()} />)
+    expect(screen.getByText("Lower 0")).toBeDefined()
+  })
+
   it("aligns the selection overlay with the input track insets at the window edges", () => {
     const { container } = render(
       <RangeSelector currentTick={0} tickSpacing={60} lowerTick={-1440} upperTick={1440} onChange={vi.fn()} />,

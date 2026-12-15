@@ -6,19 +6,18 @@ import { TokenChip } from "../components/TokenChip"
 import { Button } from "../components/ui/Button"
 import { Card, CardBody } from "../components/ui/Card"
 import { Stat } from "../components/ui/Stat"
-import { API_URL, fetchTokenByAddress } from "../lib/api"
+import { fetchPoolById, fetchTokenByAddress } from "../lib/api"
 
 export const Route = createFileRoute("/pools/$poolId")({
   component: PoolDetailPage,
   loader: ({ params }) => ({ poolId: params.poolId }),
 })
 
+// Pool detail goes through the shared client in lib/api: it negotiates the
+// compact wire format with legacy fallback, validates with the shared Pool
+// schema, returns null on 404, and preserves AbortError identity.
 async function fetchPool(poolId: string, signal: AbortSignal): Promise<Pool | null> {
-  const res = await fetch(`${API_URL}/pools/${poolId}`, { signal })
-  if (res.status === 404) return null
-  if (!res.ok) throw new Error(`Failed to load pool: HTTP ${res.status}`)
-  const data = (await res.json()) as { pool: Pool }
-  return data.pool ?? null
+  return fetchPoolById(poolId, signal)
 }
 
 function PoolDetailPage() {
@@ -114,7 +113,7 @@ function PoolDetailPage() {
         {token0 ? <TokenChip token={token0} /> : null}
         <span className="text-2xl text-base-content/40">/</span>
         {token1 ? <TokenChip token={token1} /> : null}
-        <span className="badge badge-ghost ml-2">{(pool.fee / 10_000).toFixed(2)}% fee</span>
+        <span className="badge badge-ghost ml-2">{(pool.fee / 10_000).toFixed(2)}% pool fee (to LPs)</span>
       </div>
 
       <div className="stats stats-horizontal mb-6 bg-transparent">

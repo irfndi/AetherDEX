@@ -1,5 +1,6 @@
 import { Effect } from "effect"
 import { Hono } from "hono"
+import { resolveAllowedChainIds } from "../lib/chain-config"
 import { runEffect } from "../lib/effect-bridge"
 import { rateLimit } from "../middleware/rate-limit"
 import { KVCacheService } from "../services/kv"
@@ -10,6 +11,7 @@ type AuthBindings = Env & {
   SIWE_NONCE: DurableObjectNamespace
   SIWE_DOMAIN: string
   SIWE_URI: string
+  SUPPORTED_CHAIN_IDS?: string
 }
 
 const auth = new Hono<{ Bindings: AuthBindings; Variables: AuthVariables }>()
@@ -51,6 +53,7 @@ auth.post("/verify", rateLimit(), async (c) => {
         domain: c.env.SIWE_DOMAIN,
         uri: c.env.SIWE_URI,
         chainId: Number(c.env.CHAIN_ID),
+        allowedChainIds: resolveAllowedChainIds(c.env),
       },
     ).pipe(Effect.provide(KVCacheService.layer)),
   ).catch((err) => ({ error: err }))

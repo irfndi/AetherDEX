@@ -5,7 +5,10 @@
 
 import { Context, Effect, Layer } from "effect"
 import { SqlClient } from "effect/sql"
+import { getPool24hAggregates, type Pool24hAggregates } from "../db/queries"
 import { rowToPool } from "../db/schema"
+
+export type { Pool24hAggregates }
 
 // --- Types ---
 
@@ -62,6 +65,18 @@ export interface PoolService {
     chainId: number,
   ) => Effect.Effect<PoolInfo | null>
   readonly refreshPool: (poolId: string, chainId: number) => Effect.Effect<PoolInfo>
+  /**
+   * Computed 24h aggregates from retained pool observations (0012) --
+   * exact token volumes + estimated fees. Replaces the static
+   * pools.volume_24h_usd/fees_24h_usd columns (no USD price series exists).
+   * `nowSeconds` defaults to the current unix time.
+   */
+  readonly getPool24hAggregates: (
+    poolId: string,
+    chainId: number,
+    protocol: "v3" | "v4",
+    nowSeconds?: number,
+  ) => Effect.Effect<Pool24hAggregates, PoolReadError>
 }
 
 // --- Tag ---
@@ -153,11 +168,23 @@ const makePoolService = Effect.gen(function* () {
       return rowToPool(rows[0] as Record<string, unknown>)
     }).pipe(Effect.catch(() => Effect.die(new Error("D1 query failed"))))
 
+  const getPool24hAggregatesMethod = (
+    poolId: string,
+    chainId: number,
+    protocol: "v3" | "v4",
+    nowSeconds?: number,
+  ): Effect.Effect<Pool24hAggregates, PoolReadError, never> =>
+    getPool24hAggregates(chainId, protocol, poolId, nowSeconds ?? Math.floor(Date.now() / 1000)).pipe(
+      Effect.provideService(SqlClient.SqlClient, sql),
+      Effect.catch((error) => Effect.fail(new PoolReadError(String(error)))),
+    )
+
   return {
     getPool,
     listPools,
     getPoolByTokens,
     refreshPool,
+    getPool24hAggregates: getPool24hAggregatesMethod,
   }
 })
 

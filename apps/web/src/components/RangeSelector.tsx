@@ -1,4 +1,5 @@
 import { memo, useMemo } from "react"
+import { formatTickPrice, RANGE_WINDOW_SPACINGS } from "../lib/liquidity"
 
 /** Cap on rendered depth bars: past this, buckets of ticks share one bar. */
 const MAX_DEPTH_BARS = 120
@@ -8,7 +9,9 @@ interface RangeSelectorProps {
   readonly tickSpacing: number
   readonly lowerTick: number
   readonly upperTick: number
-  readonly liquidityDistribution?: readonly number[]
+  readonly liquidityDistribution?: readonly number[] | undefined
+  readonly token0Decimals?: number | undefined
+  readonly token1Decimals?: number | undefined
   readonly onChange: (range: { readonly lowerTick: number; readonly upperTick: number }) => void
 }
 
@@ -18,11 +21,13 @@ export const RangeSelector = memo(function RangeSelector({
   lowerTick,
   upperTick,
   liquidityDistribution,
+  token0Decimals,
+  token1Decimals,
   onChange,
 }: RangeSelectorProps) {
   const spacing = Math.max(1, tickSpacing)
-  const minimum = snap(Math.floor(currentTick / spacing) * spacing - spacing * 24, spacing)
-  const maximum = minimum + spacing * 48
+  const minimum = snap(Math.floor(currentTick / spacing) * spacing - spacing * RANGE_WINDOW_SPACINGS, spacing)
+  const maximum = minimum + spacing * RANGE_WINDOW_SPACINGS * 2
   const lower = clamp(snap(lowerTick, spacing), minimum, maximum - spacing)
   const upper = clamp(snap(upperTick, spacing), lower + spacing, maximum)
   // Normalize raw depth values (any scale, e.g. 1e18 wei amounts) to 0-100%
@@ -54,6 +59,17 @@ export const RangeSelector = memo(function RangeSelector({
     }
     return heights
   }, [liquidityDistribution])
+  // A present-but-all-zero distribution is verified data (the window really
+  // is empty), which must not render as blank bars or the unavailable text.
+  const windowEmpty = barHeights !== null && barHeights.every((height) => height === 0)
+  const lowerPrice =
+    token0Decimals !== undefined && token1Decimals !== undefined
+      ? formatTickPrice(lower, token0Decimals, token1Decimals)
+      : null
+  const upperPrice =
+    token0Decimals !== undefined && token1Decimals !== undefined
+      ? formatTickPrice(upper, token0Decimals, token1Decimals)
+      : null
 
   return (
     <fieldset className="rounded-box border border-base-300 bg-base-200/35 p-3" aria-label="Visual price range">
@@ -62,7 +78,7 @@ export const RangeSelector = memo(function RangeSelector({
         <span className="font-mono text-base-content/55">Current {currentTick}</span>
       </div>
       <div className="relative h-24 overflow-hidden rounded-box border border-base-300 bg-base-100 px-3 pb-3 pt-5">
-        {barHeights && barHeights.length > 0 ? (
+        {barHeights && barHeights.length > 0 && !windowEmpty ? (
           <div
             className="absolute inset-x-3 bottom-3 flex h-14 items-end gap-1 opacity-70"
             aria-label="Pool liquidity depth"
@@ -76,6 +92,10 @@ export const RangeSelector = memo(function RangeSelector({
               />
             ))}
           </div>
+        ) : barHeights ? (
+          <div className="absolute inset-0 flex items-center justify-center px-6 text-center text-xs text-base-content/50">
+            No active liquidity in this range
+          </div>
         ) : (
           <div className="absolute inset-0 flex items-center justify-center px-6 text-center text-xs text-base-content/50">
             Pool depth data unavailable
@@ -87,6 +107,13 @@ export const RangeSelector = memo(function RangeSelector({
             style={{
               marginLeft: `${percentage(lower, minimum, maximum)}%`,
               marginRight: `${100 - percentage(upper, minimum, maximum)}%`,
+            }}
+          />
+          <div
+            className="absolute top-0 h-full w-px bg-primary/80"
+            data-current-tick-marker="true"
+            style={{
+              left: `${percentage(clamp(currentTick, minimum, maximum), minimum, maximum)}%`,
             }}
           />
         </div>
@@ -116,9 +143,15 @@ export const RangeSelector = memo(function RangeSelector({
         />
       </div>
       <div className="mt-3 flex items-center justify-between gap-3 font-mono text-xs">
-        <span>Lower {lower}</span>
+        <span>
+          Lower {lower}
+          {lowerPrice ? ` · ${lowerPrice}` : ""}
+        </span>
         <span className="text-base-content/50">Step {spacing}</span>
-        <span>Upper {upper}</span>
+        <span>
+          Upper {upper}
+          {upperPrice ? ` · ${upperPrice}` : ""}
+        </span>
       </div>
     </fieldset>
   )

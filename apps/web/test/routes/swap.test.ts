@@ -2,13 +2,16 @@ import { describe, expect, it, vi } from "vitest"
 
 vi.mock("wagmi", () => ({
   useAccount: () => ({ isConnected: false, address: undefined }),
+  useBalance: () => ({ data: undefined, isPending: false, isLoading: false, isError: false }),
+  useReadContract: () => ({ data: undefined, isPending: false, isLoading: false, isError: false }),
   useDisconnect: () => ({ disconnect: vi.fn() }),
+  usePublicClient: () => undefined,
   useSignMessage: () => ({ signMessageAsync: vi.fn() }),
   useWalletClient: () => ({ data: undefined }),
   useWaitForTransactionReceipt: () => ({ isLoading: false, isSuccess: false, data: undefined }),
 }))
 
-import { formatAmount, type SwapQuote } from "../../src/lib/swap"
+import { amountExceedsBalance, formatAmount, quoteErrorMessage, type SwapQuote } from "../../src/lib/swap"
 import { isQuoteExpired } from "../../src/routes/swap"
 
 const quote: SwapQuote = {
@@ -57,5 +60,43 @@ describe("formatAmount", () => {
 
   it("trims trailing zeros below the cap", () => {
     expect(formatAmount("1234500000000000000", 18)).toBe("1.2345")
+  })
+})
+
+describe("quoteErrorMessage (B6: no-pool quote must read as no liquidity, not HTTP 500)", () => {
+  it("maps a typed no_pool body to a clear no-pool/liquidity message", () => {
+    const message = quoteErrorMessage(404, { error: "No pool found for 0xA/0xB", reason: "no_pool" })
+    expect(message).toContain("No pool/liquidity")
+  })
+
+  it("maps a bare 404 to the same no-pool/liquidity message", () => {
+    expect(quoteErrorMessage(404, null)).toContain("No pool/liquidity")
+  })
+
+  it("surfaces the server message for other typed quote errors", () => {
+    expect(quoteErrorMessage(422, { error: "Pool has no liquidity", reason: "insufficient_liquidity" })).toBe(
+      "Pool has no liquidity",
+    )
+  })
+
+  it("names the HTTP status for unexpected failures instead of throwing it away", () => {
+    expect(quoteErrorMessage(500, null)).toContain("500")
+  })
+})
+
+describe("amountExceedsBalance (B3: insufficient-funds pre-check)", () => {
+  it("flags an amount above the real balance", () => {
+    expect(amountExceedsBalance("2", 18, 10n ** 18n)).toBe(true)
+    expect(amountExceedsBalance("1.5", 6, 1_000_000n)).toBe(true)
+  })
+
+  it("allows an amount within the balance, including the exact balance", () => {
+    expect(amountExceedsBalance("0.5", 18, 10n ** 18n)).toBe(false)
+    expect(amountExceedsBalance("1", 18, 10n ** 18n)).toBe(false)
+  })
+
+  it("does not block on empty or malformed amounts (other validation owns those)", () => {
+    expect(amountExceedsBalance("", 18, 0n)).toBe(false)
+    expect(amountExceedsBalance("1.2.3", 18, 0n)).toBe(false)
   })
 })

@@ -12,8 +12,8 @@
  * invariant name/details never reach the client. Non-invariant errors are
  * rethrown untouched so existing error handling keeps owning them.
  *
- * Additive helper: wiring into src/index.ts / route modules is a documented
- * follow-up (docs/runbooks/logging-tracing-conventions.md), not done here.
+ * Mounted globally for /api/v1/* in src/index.ts (after authMiddleware),
+ * which also covers routes whose handlers catch-and-stringify errors.
  */
 
 import type { Context, Next } from "hono"

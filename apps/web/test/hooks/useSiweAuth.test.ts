@@ -158,6 +158,67 @@ describe("useSiweAuth", () => {
     expect(result.current.isAuthenticated).toBe(true)
   })
 
+  it("B2: surfaces the server nonce failure (status + message) instead of a generic string", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        if (String(input).includes("/auth/nonce")) {
+          return new Response(JSON.stringify({ error: "Too many sign-in attempts" }), { status: 429 })
+        }
+        return new Response("not found", { status: 404 })
+      }),
+    )
+    const { result } = renderHook(() => useSiweAuth())
+
+    await act(async () => {
+      await result.current.signIn()
+    })
+
+    expect(result.current.error).toContain("429")
+    expect(result.current.error).toContain("Too many sign-in attempts")
+    expect(result.current.isAuthenticated).toBe(false)
+  })
+
+  it("B2: surfaces the server verify error verbatim instead of swallowing it as Verification failed: <status>", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input)
+        if (url.includes("/auth/nonce")) {
+          return new Response(JSON.stringify({ nonce: "nonce-123", issuedAt: new Date().toISOString() }), {
+            status: 200,
+          })
+        }
+        if (url.includes("/auth/verify")) {
+          return new Response(JSON.stringify({ error: "Authentication failed" }), { status: 401 })
+        }
+        return new Response("not found", { status: 404 })
+      }),
+    )
+    const { result } = renderHook(() => useSiweAuth())
+
+    await act(async () => {
+      await result.current.signIn()
+    })
+
+    expect(result.current.error).toBe("Authentication failed")
+    expect(result.current.isAuthenticated).toBe(false)
+  })
+
+  it("B2: surfaces a rejected wallet signature as a readable sign-in error, not String(err)", async () => {
+    vi.stubGlobal("fetch", fetchMock)
+    signMessageAsync.mockRejectedValueOnce(Object.assign(new Error("User rejected the request."), { code: 4001 }))
+    const { result } = renderHook(() => useSiweAuth())
+
+    await act(async () => {
+      await result.current.signIn()
+    })
+
+    expect(result.current.error).toMatch(/rejected/i)
+    expect(result.current.error).not.toContain("Error:")
+    expect(result.current.isAuthenticated).toBe(false)
+  })
+
   it("treats an expired stored token as unauthenticated: no logout call, token dropped", async () => {
     vi.stubGlobal("fetch", fetchMock)
     const { result } = renderHook(() => useSiweAuth())

@@ -28,6 +28,36 @@ function clearStoredToken() {
   sessionStorage.removeItem(TOKEN_EXPIRES_KEY)
 }
 
+/** Best-effort `{ error }` extraction from a failed API response body. */
+async function readServerError(res: Response): Promise<string | null> {
+  try {
+    const body = (await res.clone().json()) as { error?: unknown }
+    return typeof body.error === "string" && body.error.length > 0 ? body.error : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Turn any sign-in failure into the message the user sees. Wallet rejections
+ * (EIP-1193 code 4001) get plain copy instead of a raw viem dump; everything
+ * else surfaces its own message (never `String(err)`, which prefixes Error
+ * instances with "Error: " and renders plain objects as "[object Object]").
+ */
+function describeSignInError(err: unknown): string {
+  const record = typeof err === "object" && err !== null ? (err as Record<string, unknown>) : null
+  const message = typeof record?.message === "string" ? record.message : undefined
+  if (record?.code === 4001 || (message !== undefined && /rejected|denied/i.test(message))) {
+    return "Signature rejected in wallet — sign-in cancelled"
+  }
+  if (typeof record?.shortMessage === "string" && record.shortMessage.length > 0) {
+    return record.shortMessage
+  }
+  if (message !== undefined && message.length > 0) return message
+  if (err instanceof Error && err.message.length > 0) return err.message
+  return "Sign-in failed — please try again"
+}
+
 export interface AuthState {
   isAuthenticated: boolean
   userAddress?: string
@@ -73,7 +103,10 @@ export function useSiweAuth() {
     try {
       // 1. Get nonce from server
       const nonceRes = await fetch(`${API_URL}/auth/nonce`, { method: "POST" })
-      if (!nonceRes.ok) throw new Error("Failed to fetch nonce")
+      if (!nonceRes.ok) {
+        const serverError = await readServerError(nonceRes)
+        throw new Error(`Failed to fetch nonce (HTTP ${nonceRes.status})${serverError ? `: ${serverError}` : ""}`)
+      }
       const { nonce, issuedAt } = (await nonceRes.json()) as { nonce: string; issuedAt: string }
 
       // 2. Build SIWE message
@@ -102,12 +135,22 @@ export function useSiweAuth() {
 
       const responseText = await verifyRes.text()
       if (!verifyRes.ok) {
+        // Parse-then-throw must not let a catch swallow the server's own
+        // message (the previous shape replaced every verify error with a
+        // bare status, hiding rate-limits and auth failures alike).
+        let serverError: string | null = null
         try {
-          const err = JSON.parse(responseText) as { error: string }
-          throw new Error(err.error ?? "Verification failed")
+          const parsed = JSON.parse(responseText) as { error?: unknown }
+          serverError = typeof parsed.error === "string" && parsed.error.length > 0 ? parsed.error : null
         } catch {
-          throw new Error(`Verification failed: ${verifyRes.status}`)
+          serverError = null
         }
+        if (serverError) throw new Error(serverError)
+        throw new Error(
+          verifyRes.status === 429
+            ? "Too many sign-in attempts — try again shortly (HTTP 429)"
+            : `Verification failed (HTTP ${verifyRes.status})`,
+        )
       }
 
       const { token, userAddress, expiresAt } = JSON.parse(responseText) as {
@@ -132,7 +175,7 @@ export function useSiweAuth() {
       setState({ isAuthenticated: true, userAddress, token, loading: false })
     } catch (err) {
       if (!mountedRef.current) return
-      setState((s) => ({ ...s, loading: false, error: String(err) }))
+      setState((s) => ({ ...s, loading: false, error: describeSignInError(err) }))
     }
   }, [address, chainId, signMessageAsync])
 

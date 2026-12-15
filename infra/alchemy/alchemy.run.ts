@@ -31,6 +31,9 @@ export default Alchemy.Stack(
     const webOrigin = `https://aetherdex-web-${suffix}.pages.dev`
     const apiConfig = {
       CHAIN_ID: process.env.CHAIN_ID ?? "11155111",
+      SUPPORTED_CHAIN_IDS: process.env.SUPPORTED_CHAIN_IDS ?? "1,11155111,8453,84532,4663,46630",
+      ROBINHOOD_RPC_URL: process.env.ROBINHOOD_RPC_URL ?? "",
+      ROBINHOOD_TESTNET_RPC_URL: process.env.ROBINHOOD_TESTNET_RPC_URL ?? "",
       ENVIRONMENT: process.env.ENVIRONMENT ?? environmentForStage(stage),
       RPC_URL: process.env.RPC_URL ?? "",
       SIWE_DOMAIN: configuredNonEmpty("SIWE_DOMAIN", new URL(webOrigin).host),
@@ -146,6 +149,8 @@ export default Alchemy.Stack(
             envVars: {
               VITE_API_URL: { value: Output.interpolate`${worker.url}/api/v1` },
               VITE_REOWN_PROJECT_ID: { value: process.env.VITE_REOWN_PROJECT_ID ?? "" },
+              VITE_ROBINHOOD_RPC_URL: { value: process.env.VITE_ROBINHOOD_RPC_URL ?? "" },
+              VITE_ROBINHOOD_TESTNET_RPC_URL: { value: process.env.VITE_ROBINHOOD_TESTNET_RPC_URL ?? "" },
               VITE_WS_URL: { value: Output.interpolate`${worker.url}` },
             },
           },
@@ -153,6 +158,8 @@ export default Alchemy.Stack(
             envVars: {
               VITE_API_URL: { value: Output.interpolate`${worker.url}/api/v1` },
               VITE_REOWN_PROJECT_ID: { value: process.env.VITE_REOWN_PROJECT_ID ?? "" },
+              VITE_ROBINHOOD_RPC_URL: { value: process.env.VITE_ROBINHOOD_RPC_URL ?? "" },
+              VITE_ROBINHOOD_TESTNET_RPC_URL: { value: process.env.VITE_ROBINHOOD_TESTNET_RPC_URL ?? "" },
               VITE_WS_URL: { value: Output.interpolate`${worker.url}` },
             },
           },

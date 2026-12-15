@@ -10,12 +10,16 @@ import { Hono } from "hono"
 import { compress } from "hono/compress"
 import { cors } from "hono/cors"
 import { logger } from "hono/logger"
+import { secureHeaders } from "hono/secure-headers"
 import { type AuthVariables, authMiddleware } from "./auth/middleware"
 import { auth } from "./auth/routes"
 import { pruneStalePriceCache } from "./db/prune"
 import { AtomicCounterDO, OrderBookDO, SiweNonceDO, VolumeAlertHubDO, WebSocketHubDO } from "./durable-objects"
 import { runEffect } from "./lib/effect-bridge"
+import { circuitBreaker } from "./middleware/circuit-breaker"
 import { httpCache } from "./middleware/http-cache"
+import { invariantGuard } from "./middleware/invariant-guard"
+import { rateLimit } from "./middleware/rate-limit"
 import { liquidity } from "./routes/liquidity"
 import { pools } from "./routes/pools"
 import { positions } from "./routes/positions"
@@ -93,6 +97,36 @@ export const app = new Hono<{ Bindings: Bindings; Variables: AuthVariables }>()
 // Middleware — BR wire-size reduction (docs/br-api.md): gzip/deflate compression
 // outermost (Workers CompressionStream has no brotli), ETag/Cache-Control inside
 // it so 304 revalidation short-circuits before compression work.
+//
+// Security headers sit OUTSIDE both: hono secureHeaders stamps ctx.res after
+// next(), so it must wrap httpCache — whose 304 is built from a fresh Headers
+// object and would silently discard headers set inside it. Outermost also
+// covers short-circuits (CORS preflight, rate-limit 429, circuit 503),
+// notFound, and onError responses.
+app.use(
+  "*",
+  secureHeaders({
+    // JSON-only API: no document is ever rendered from these responses.
+    contentSecurityPolicy: {
+      defaultSrc: ["'none'"],
+      baseUri: ["'none'"],
+      frameAncestors: ["'none'"],
+      formAction: ["'none'"],
+      objectSrc: ["'none'"],
+    },
+    strictTransportSecurity: "max-age=31536000; includeSubDomains",
+    xFrameOptions: "DENY",
+    referrerPolicy: "no-referrer",
+    permissionsPolicy: {
+      camera: false,
+      microphone: false,
+      geolocation: false,
+      payment: false,
+      usb: false,
+      browsingTopics: false,
+    },
+  }),
+)
 app.use("*", compress({ threshold: 512 }))
 app.use("*", httpCache())
 app.use("*", logger())
@@ -116,6 +150,35 @@ app.use(
   }),
 )
 app.use("/api/v1/*", authMiddleware)
+
+// Fail-closed invariant boundary for every API route (money paths included):
+// an InvariantViolationError escaping a handler is logged request-scoped and
+// answered with the generic 500 body — invariant detail never reaches clients.
+app.use("/api/v1/*", invariantGuard())
+
+// TP/SL writes were requireAuth-only while every other money write carries
+// rateLimit + circuitBreaker (swap build/record, positions writes; auth
+// nonce/verify carry rateLimit). POST /tp-sl/orders additionally performs
+// on-chain RPC verification per request, so order spam from any free SIWE
+// session was an RPC amplification path. Guard writes only: public GET reads stay
+// unthrottled by design (polling + httpCache ETag), matching the rate-limit
+// middleware contract. Mounted here — after authMiddleware — so wallet
+// sessions bucket by address, not IP. The limiter counts in the
+// atomic-counter DO when COUNTER is bound (exact under concurrency).
+type SafetyMiddleware = ReturnType<typeof rateLimit>
+const writeOnly =
+  (middleware: SafetyMiddleware): SafetyMiddleware =>
+  async (c, next) => {
+    if (c.req.method === "GET" || c.req.method === "HEAD" || c.req.method === "OPTIONS") {
+      await next()
+      return
+    }
+    return middleware(c, next)
+  }
+// One wildcard registration: "/orders/*" also matches bare "/orders" in
+// Hono, so a separate exact-path mount would double-consume the window.
+app.use("/api/v1/tp-sl/orders/*", writeOnly(rateLimit()))
+app.use("/api/v1/tp-sl/orders/*", writeOnly(circuitBreaker({ name: "tp-sl" })))
 
 // Structured error logging for observability
 app.use("*", async (c, next) => {
