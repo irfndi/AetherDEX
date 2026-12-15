@@ -52,13 +52,13 @@ Production sources: `apps/web/src`, `apps/api/src`, `packages/shared/src`,
 `src`. Cross-workspace edges must go through the `@aetherdex/shared`
 package name; relative imports may not escape their own workspace.
 
-| Rule | Forbids |
-| --- | --- |
-| `boundary/cross-app-import-api` / `-web` | Importing `apps/api/**`, `apps/web/**`, `@aetherdex/api`, or `@aetherdex/web` from anywhere |
-| `boundary/cross-workspace-relative` | A relative import resolving outside the importer's workspace (e.g. web → `packages/shared` by path instead of `@aetherdex/shared`) |
-| `boundary/shared-imports-app-or-platform` | `packages/shared` importing anything but `effect`/`effect/*` and itself |
-| `boundary/web-imports-server` | `hono`, `@effect/sql-d1`, `wrangler`, `server-only`, server `node:` builtins in web src |
-| `boundary/api-imports-web-ui` | `react`, `wagmi`, `@reown/*`, `framer-motion`, `daisyui`, `next` in api src |
+| Rule                                      | Forbids                                                                                                                            |
+| ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `boundary/cross-app-import-api` / `-web`  | Importing `apps/api/**`, `apps/web/**`, `@aetherdex/api`, or `@aetherdex/web` from anywhere                                        |
+| `boundary/cross-workspace-relative`       | A relative import resolving outside the importer's workspace (e.g. web → `packages/shared` by path instead of `@aetherdex/shared`) |
+| `boundary/shared-imports-app-or-platform` | `packages/shared` importing anything but `effect`/`effect/*` and itself                                                            |
+| `boundary/web-imports-server`             | `hono`, `@effect/sql-d1`, `wrangler`, `server-only`, server `node:` builtins in web src                                            |
+| `boundary/api-imports-web-ui`             | `react`, `wagmi`, `@reown/*`, `framer-motion`, `daisyui`, `next` in api src                                                        |
 
 Current baseline: **0 violations** (the codebase already respects these
 boundaries; the gate prevents regressions). Verified by the self-test,
@@ -69,15 +69,15 @@ which plants a web→api relative import and a shared→`react` import.
 Counted per file against the baseline; the gate fails when any count
 **increases**. Test files are excluded (mocks legitimately use casts).
 
-| Rule | Pattern | Baseline (2026, this change) |
-| --- | --- | --- |
-| `illegal/explicit-any` | `as any`, `: any`, `any[]`, `Record<string, any>`, … | 0 (also Biome-error) |
-| `illegal/non-null-assertion` | postfix `!` assertions in src | 0 (also Biome-error) |
-| `illegal/double-cast` | `as unknown as …` unvalidated casts | 42 |
-| `illegal/stringly-chain-id` | `chainId: string` declarations | 3 |
-| `illegal/stringly-id` | `tokenAddress`/`poolId`/`token0Address`/`token1Address`/`hookAddress: string` | 97 |
-| `illegal/zero-address-literal` | inline `"0x000…0"` outside a named const | 3 |
-| `illegal/suppression-without-reason` | `@ts-ignore`/`biome-ignore` with no `: reason` | 0 |
+| Rule                                 | Pattern                                                                       | Baseline (2026, this change) |
+| ------------------------------------ | ----------------------------------------------------------------------------- | ---------------------------- |
+| `illegal/explicit-any`               | `as any`, `: any`, `any[]`, `Record<string, any>`, …                          | 0 (also Biome-error)         |
+| `illegal/non-null-assertion`         | postfix `!` assertions in src                                                 | 0 (also Biome-error)         |
+| `illegal/double-cast`                | `as unknown as …` unvalidated casts                                           | 42                           |
+| `illegal/stringly-chain-id`          | `chainId: string` declarations                                                | 3                            |
+| `illegal/stringly-id`                | `tokenAddress`/`poolId`/`token0Address`/`token1Address`/`hookAddress: string` | 97                           |
+| `illegal/zero-address-literal`       | inline `"0x000…0"` outside a named const                                      | 3                            |
+| `illegal/suppression-without-reason` | `@ts-ignore`/`biome-ignore` with no `: reason`                                | 0                            |
 
 Baseline report highlights (full per-file counts in
 [`baseline.json`](../tooling/static-analysis/baseline.json)):
