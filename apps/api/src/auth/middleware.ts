@@ -11,6 +11,7 @@
 
 import { Effect, Option } from "effect"
 import type { Context, Next } from "hono"
+import { isChainAllowed, resolveAllowedChainIds } from "../lib/chain-config"
 import { runEffect } from "../lib/effect-bridge"
 import { KVCacheService, sessionKey } from "../services/kv"
 import { type AuthSession, deleteSession } from "./siwe"
@@ -41,7 +42,7 @@ export async function authMiddleware(
   }
 
   const kv = (c.env as { CACHE: KVNamespace }).CACHE
-  const configuredChainId = Number((c.env as { CHAIN_ID?: string }).CHAIN_ID)
+  const allowedChainIds = resolveAllowedChainIds(c.env as { CHAIN_ID?: string; SUPPORTED_CHAIN_IDS?: string })
   const deleteSessionBestEffort = () =>
     runEffect(
       deleteSession(kv, token).pipe(
@@ -78,8 +79,8 @@ export async function authMiddleware(
     session.issuedAt > Date.now() + 5 * 60 * 1000 ||
     session.expiresAt <= session.issuedAt ||
     session.expiresAt <= Date.now() ||
-    !Number.isFinite(configuredChainId) ||
-    session.chainId !== configuredChainId
+    session.chainId === undefined ||
+    !isChainAllowed(session.chainId, allowedChainIds)
   ) {
     // Best-effort cleanup — a failed delete must not fail the request.
     await deleteSessionBestEffort()
