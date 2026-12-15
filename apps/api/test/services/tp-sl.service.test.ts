@@ -7,6 +7,7 @@ import { Effect, Layer } from "effect"
 import { SqlClient } from "effect/sql"
 import { describe, expect, it } from "vitest"
 import {
+  OrderCreateError,
   OrderNotFoundError,
   OrderStateConflictError,
   TpSlService,
@@ -101,6 +102,33 @@ describe("TpSlService status transitions", () => {
     if (exit._tag !== "Failure") return
     expect(firstReason(exit)._tag).toBe("Fail")
     expect(firstReason(exit).error).toBeInstanceOf(OrderStateConflictError)
+  })
+
+  it("rejects createOrder with an out-of-bounds twapWindow (#323)", async () => {
+    const layer = fakeSqlLayer(() => [{ id: 1 }])
+    const exit = await Effect.runPromise(
+      Effect.gen(function* () {
+        const svc = yield* TpSlService
+        return yield* svc.createOrder({
+          userAddress: USER,
+          poolId: "0x00",
+          orderType: "take_profit",
+          zeroForOne: false,
+          amountIn: "1000",
+          minAmountOut: "1",
+          triggerPriceX18: "2000",
+          twapWindow: 7200,
+          slippageBps: 500,
+          deadline: Date.now() + 600_000,
+          onchainOrderId: "0",
+          chainId: CHAIN_ID,
+        })
+      }).pipe(Effect.provide(TpSlServiceLive.pipe(Layer.provide(layer))), Effect.exit),
+    )
+    expect(exit._tag).toBe("Failure")
+    if (exit._tag !== "Failure") return
+    expect(firstReason(exit)._tag).toBe("Fail")
+    expect(firstReason(exit).error).toBeInstanceOf(OrderCreateError)
   })
 
   it("does not duplicate keeper records on retry with the same txHash", async () => {

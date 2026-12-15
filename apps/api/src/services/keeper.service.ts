@@ -13,6 +13,7 @@
 
 import { Context, Effect, Layer } from "effect"
 import { SqlClient } from "effect/sql"
+import { resolveTwapWindowSeconds } from "./keeper-twap"
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
@@ -176,9 +177,21 @@ function evaluateAntiWhipsaw(position: PositionPolicy): Effect.Effect<PolicyEval
  */
 function evaluateVolatility(
   _poolId: string,
-  _windowSeconds: number,
+  windowSeconds: number,
 ): Effect.Effect<PolicyEvaluation, PolicyEvaluationError> {
-  // TODO: #323 - Read TWAP from AetherHook to compute volatility
+  // #323: the TWAP read path itself lives in the queue-handler evaluation
+  // (AetherHook getLatestObservation staleness check + getCurrentTwap, see
+  // services/keeper-twap.ts). This policy layer has no chain/TWAP source, so
+  // it cannot compute realized volatility — but it must not bless an
+  // out-of-bounds window either. Invalid window => fail closed.
+  if (resolveTwapWindowSeconds(windowSeconds) === null) {
+    return Effect.succeed({
+      shouldExecute: false,
+      policy: "realized_volatility",
+      reason: "TWAP window out of bounds [1, 3600] — volatility check skipped (fail closed, #323)",
+      confidence: 0,
+    })
+  }
   // For now, return a conservative default
   return Effect.succeed({
     shouldExecute: true,
@@ -264,11 +277,13 @@ const makeKeeperService = Effect.gen(function* () {
           twapWindow: row.twap_window as number,
         }
 
-        // ponytail: trigger evaluation is not implemented yet (needs PoolManager
-        // spot + AetherHook TWAP reads). Orders are counted as checked only —
-        // nothing is triggered or executed, and ordersTriggered is deliberately
-        // absent from KeeperTickResult so operators don't mistake a stub 0 for
-        // real activity.
+        // ponytail: this D1 tick still does not evaluate triggers — real
+        // TP/SL evaluation runs in the queue handler (cron-handler enqueues;
+        // queue-handler reads spot + AetherHook TWAP with the #323 staleness
+        // guard in services/keeper-twap.ts). Orders are counted as checked
+        // only here — nothing is triggered or executed, and ordersTriggered
+        // is deliberately absent from KeeperTickResult so operators don't
+        // mistake a stub 0 for real activity.
         console.warn(`[Keeper] Order ${order.id}: trigger evaluation not implemented yet — skipped`)
       }
 

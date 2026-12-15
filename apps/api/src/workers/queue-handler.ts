@@ -25,6 +25,12 @@ import {
 } from "../lib/keeper-signer"
 import { IndexerService, IndexerServiceLive, type IndexerSource } from "../services/indexer.service"
 import { KVCacheService } from "../services/kv"
+import {
+  evaluateTwapFreshness,
+  parseTwapCacheEntry,
+  resolveTwapWindowSeconds,
+  twapCacheKey,
+} from "../services/keeper-twap"
 import { R2StorageService, type TradeRecord } from "../services/r2"
 import { MAX_TICK, MIN_TICK } from "../services/tick-bounds"
 import { buildIndexerChainConfig, isIndexerEnabled } from "./indexer-config"
@@ -61,6 +67,20 @@ const AETHER_HOOK_ABI = [
       { name: "secondsAgo", type: "uint32" },
     ],
     outputs: [{ name: "priceX18", type: "uint256" }],
+  },
+  {
+    // Staleness check for the TWAP read: getCurrentTwap extrapolates past the
+    // newest observation, so the latest observation timestamp must be checked
+    // first (see services/keeper-twap.ts).
+    name: "getLatestObservation",
+    type: "function",
+    stateMutability: "view",
+    inputs: [{ name: "poolId", type: "bytes32" }],
+    outputs: [
+      { name: "timestamp", type: "uint32" },
+      { name: "tickCumulative", type: "int56" },
+      { name: "tick", type: "int24" },
+    ],
   },
 ] as const
 
@@ -172,10 +192,17 @@ const readIntegerCacheValue = (payload: string, field: string): string | null =>
 
 /**
  * Read the TWAP from the on-chain AetherHook oracle and cache it in KV.
- * Returns the price as a decimal string, or null when unconfigured / on error.
+ * Returns the price as a decimal string, or null when unconfigured, the
+ * window is out of bounds, the newest observation is stale/missing, or on
+ * error — every null path fails closed (no trigger evaluation downstream).
+ *
+ * The latest-observation check runs BEFORE `getCurrentTwap`: the contract
+ * extrapolates its cumulative past the newest observation, so without it an
+ * idle pool's ancient terminal tick would be returned as a fresh TWAP.
  */
 async function readTwapFromChain(
   env: Pick<QueueEnv, "CACHE" | "RPC_URL" | "AETHER_HOOK_ADDRESS">,
+  chainId: number,
   poolId: string,
   twapWindow: number,
 ): Promise<string | null> {
@@ -186,20 +213,65 @@ async function readTwapFromChain(
     return null
   }
 
+  const windowSeconds = resolveTwapWindowSeconds(twapWindow)
+  if (windowSeconds === null) {
+    console.log(
+      JSON.stringify({
+        event: "tp_sl_twap_window_invalid",
+        source: "chain",
+        chainId,
+        poolId,
+        twapWindow,
+        reason: "twap window out of bounds [1, 3600] — refusing TWAP read",
+      }),
+    )
+    return null
+  }
+
   try {
     const client = createPublicClient({ transport: http(rpcUrl) })
+    const [latestTimestamp] = await client.readContract({
+      address: hookAddress as `0x${string}`,
+      abi: AETHER_HOOK_ABI,
+      functionName: "getLatestObservation",
+      args: [poolId as `0x${string}`],
+    })
+    const freshness = evaluateTwapFreshness({
+      observedAtMs: latestTimestamp * 1000,
+      nowMs: Date.now(),
+      twapWindowSeconds: windowSeconds,
+    })
+    if (!freshness.fresh) {
+      console.log(
+        JSON.stringify({
+          event: "tp_sl_twap_stale",
+          source: "chain",
+          chainId,
+          poolId,
+          twapWindow: windowSeconds,
+          latestObservationAtMs: latestTimestamp * 1000,
+          ageMs: freshness.ageMs,
+          reason: freshness.reason,
+        }),
+      )
+      return null
+    }
+
     const priceX18 = await client.readContract({
       address: hookAddress as `0x${string}`,
       abi: AETHER_HOOK_ABI,
       functionName: "getCurrentTwap",
-      args: [poolId as `0x${string}`, twapWindow],
+      args: [poolId as `0x${string}`, windowSeconds],
     })
 
     const priceStr = priceX18.toString()
-    const twapKey = `twap:${poolId}:${twapWindow}`
-    await env.CACHE.put(twapKey, JSON.stringify({ price: priceStr, updatedAt: Date.now() }), {
-      expirationTtl: 300,
-    })
+    await env.CACHE.put(
+      twapCacheKey(chainId, poolId, windowSeconds),
+      JSON.stringify({ price: priceStr, updatedAt: Date.now() }),
+      {
+        expirationTtl: 300,
+      },
+    )
 
     return priceStr
   } catch (error) {
@@ -362,24 +434,73 @@ async function handleTpSlEvaluate(
     return
   }
 
-  // 4. Read TWAP — populate cache from on-chain AetherHook oracle, then read from KV
-  const twapKey = `twap:${msg.poolId}:${msg.twapWindow}`
-
-  let twapPriceX18: string | null = null
-  const twapData = await env.CACHE.get(twapKey)
-  if (twapData !== null) {
-    twapPriceX18 = readIntegerCacheValue(twapData, "price")
+  // 4. Read TWAP — fresh KV entry first, then the on-chain AetherHook oracle.
+  // Chain-qualified key + staleness guard (#323): a cache entry is trusted
+  // only when its write time lies inside the order's averaging window;
+  // legacy entries without `updatedAt` are never trusted. When no fresh TWAP
+  // is available the evaluation is refused and the order stays pending —
+  // the only behavioural change vs. the previous path is that stale/missing
+  // TWAPs no longer satisfy the dual trigger; downstream evaluation of a
+  // fresh TWAP is unchanged.
+  const twapWindow = resolveTwapWindowSeconds(msg.twapWindow)
+  if (twapWindow === null) {
+    console.log(
+      JSON.stringify({
+        event: "tp_sl_twap_window_invalid",
+        orderId: msg.orderId,
+        chainId: msg.chainId,
+        poolId: msg.poolId,
+        twapWindow: msg.twapWindow,
+        reason: "twap window out of bounds [1, 3600] — refusing trigger evaluation",
+      }),
+    )
+    return
   }
 
-  if (twapPriceX18 === null) {
-    const chainTwap = await readTwapFromChain(env, msg.poolId, msg.twapWindow)
-    if (chainTwap !== null) {
-      twapPriceX18 = readIntegerCacheValue(JSON.stringify({ price: chainTwap }), "price")
+  let twapPriceX18: string | null = null
+  const twapData = await env.CACHE.get(twapCacheKey(msg.chainId, msg.poolId, twapWindow))
+  if (twapData !== null) {
+    const cached = parseTwapCacheEntry(twapData)
+    if (cached !== null) {
+      const freshness = evaluateTwapFreshness({
+        observedAtMs: cached.updatedAtMs,
+        nowMs: Date.now(),
+        twapWindowSeconds: twapWindow,
+      })
+      if (freshness.fresh) {
+        twapPriceX18 = cached.priceX18
+      } else {
+        console.log(
+          JSON.stringify({
+            event: "tp_sl_twap_stale",
+            source: "cache",
+            orderId: msg.orderId,
+            chainId: msg.chainId,
+            poolId: msg.poolId,
+            twapWindow,
+            ageMs: freshness.ageMs,
+            reason: freshness.reason,
+          }),
+        )
+      }
     }
   }
 
   if (twapPriceX18 === null) {
-    console.log(`[Keeper] No valid TWAP available for pool ${msg.poolId}, skipping`)
+    twapPriceX18 = await readTwapFromChain(env, msg.chainId, msg.poolId, twapWindow)
+  }
+
+  if (twapPriceX18 === null) {
+    console.log(
+      JSON.stringify({
+        event: "tp_sl_twap_unavailable",
+        orderId: msg.orderId,
+        chainId: msg.chainId,
+        poolId: msg.poolId,
+        twapWindow,
+        reason: "no fresh TWAP available — skipping evaluation, order stays pending",
+      }),
+    )
     return
   }
 
