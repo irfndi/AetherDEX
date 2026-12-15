@@ -17,7 +17,7 @@
  */
 
 import { Effect, Layer } from "effect"
-import { SqlClient } from "effect/unstable/sql"
+import { SqlClient } from "effect/sql"
 import { PriceService, PriceServiceDeps, PriceServiceLive } from "../src/services/price.service"
 import { simulateExactInputSwap, ZERO_HOOK_ADDRESS } from "../src/services/quote-engine"
 import {

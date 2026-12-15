@@ -20,7 +20,15 @@
  * at DEX archive volumes, and readMonthlyArchive paginates the listing.
  */
 
-import { Context, Effect, Layer } from "effect"
+import { Context, Data, Effect, Layer } from "effect"
+
+/** Typed R2 failure — the only error channel of R2StorageService operations. */
+export class R2Error extends Data.TaggedError("R2Error")<{
+  readonly message: string
+  readonly cause: unknown
+}> {}
+
+const r2Error = (message: string, cause: unknown): R2Error => new R2Error({ message, cause })
 
 export interface TradeRecord {
   txHash: string
@@ -142,14 +150,17 @@ export class R2StorageService extends Context.Service<R2StorageService>()("@aeth
       writeMonthlyArchive: (bucket: R2Bucket, period: ArchiveKey, trades: TradeRecord[]) =>
         Effect.gen(function* () {
           const jsonl = tradesToJsonl(trades)
-          const compressed = yield* Effect.promise(() => gzip(jsonl))
+          const compressed = yield* Effect.tryPromise({
+            try: () => gzip(jsonl),
+            catch: (e) => r2Error(`R2 gzip failed: ${String(e)}`, e),
+          })
           const key = archiveKey(period)
           const result = yield* Effect.tryPromise({
             try: () =>
               bucket.put(key, compressed, {
                 httpMetadata: { contentType: "application/gzip", contentEncoding: "gzip" },
               }),
-            catch: (e) => new Error(`R2 put failed: ${String(e)}`),
+            catch: (e) => r2Error(`R2 put failed: ${String(e)}`, e),
           })
           // Best-effort batch cleanup; readMonthlyArchive dedupes exact
           // lines, so a failed delete cannot duplicate records.
@@ -194,7 +205,7 @@ export class R2StorageService extends Context.Service<R2StorageService>()("@aeth
               recordCount: newTrades.length,
             }
           },
-          catch: (e) => new Error(`R2 append failed: ${String(e)}`),
+          catch: (e) => r2Error(`R2 append failed: ${String(e)}`, e),
         }),
 
       /**
@@ -207,22 +218,33 @@ export class R2StorageService extends Context.Service<R2StorageService>()("@aeth
         Effect.gen(function* () {
           const objects = yield* Effect.tryPromise({
             try: () => listMonthObjects(bucket, period),
-            catch: (e) => new Error(`R2 list failed: ${String(e)}`),
+            catch: (e) => r2Error(`R2 list failed: ${String(e)}`, e),
           })
           const seen = new Set<string>()
           const trades: TradeRecord[] = []
           for (const obj of objects) {
             const stored = yield* Effect.tryPromise({
               try: () => bucket.get(obj.key),
-              catch: (e) => new Error(`R2 get failed: ${String(e)}`),
+              catch: (e) => r2Error(`R2 get failed: ${String(e)}`, e),
             })
             if (!stored) continue
-            const rawBytes = yield* Effect.promise(() => stored.arrayBuffer())
-            const jsonl = yield* Effect.promise(() => gunzip(new Uint8Array(rawBytes)))
+            const rawBytes = yield* Effect.tryPromise({
+              try: () => stored.arrayBuffer(),
+              catch: (e) => r2Error(`R2 read failed: ${String(e)}`, e),
+            })
+            const jsonl = yield* Effect.tryPromise({
+              try: () => gunzip(new Uint8Array(rawBytes)),
+              catch: (e) => r2Error(`R2 gunzip failed: ${String(e)}`, e),
+            })
             for (const line of jsonl.split("\n")) {
               if (line.trim().length === 0 || seen.has(line)) continue
               seen.add(line)
-              trades.push(JSON.parse(line) as TradeRecord)
+              trades.push(
+                yield* Effect.try({
+                  try: () => JSON.parse(line) as TradeRecord,
+                  catch: (e) => r2Error(`R2 archive parse failed: ${String(e)}`, e),
+                }),
+              )
             }
           }
           return trades
@@ -237,7 +259,7 @@ export class R2StorageService extends Context.Service<R2StorageService>()("@aeth
         Effect.gen(function* () {
           const listed = yield* Effect.tryPromise({
             try: () => listAllObjects(bucket, "trades/"),
-            catch: (e) => new Error(`R2 list failed: ${String(e)}`),
+            catch: (e) => r2Error(`R2 list failed: ${String(e)}`, e),
           })
           const byMonth = new Map<string, { key: string; sizeBytes: number; lastModified: Date }>()
           for (const o of listed) {
@@ -266,7 +288,7 @@ export class R2StorageService extends Context.Service<R2StorageService>()("@aeth
               const objects = await listMonthObjects(bucket, period)
               if (objects.length > 0) await bucket.delete(objects.map((o) => o.key))
             },
-            catch: (e) => new Error(`R2 delete failed: ${String(e)}`),
+            catch: (e) => r2Error(`R2 delete failed: ${String(e)}`, e),
           })
           return { key, deleted: true }
         }),

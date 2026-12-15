@@ -172,7 +172,7 @@ swap.get("/quote", async (c) => {
         slippageTolerance,
       })
     })
-    const quote = await Effect.runPromise(program.pipe(Effect.provide(swapServiceLayer(c.env))))
+    const quote = await runEffect(program.pipe(Effect.provide(swapServiceLayer(c.env))))
     // Phase 4 fee invariant: swaps are protocol-fee-free (only deposits pay); additive metadata only.
     return c.json({ ...quote, protocolFee: ZERO_PROTOCOL_FEE_BREAKDOWN })
   } catch (err) {
@@ -217,7 +217,7 @@ swap.post(
         const swapService = yield* SwapService
         return yield* swapService.buildCalldata(quote, recipient)
       })
-      const calldata = await Effect.runPromise(program.pipe(Effect.provide(swapServiceLayer(c.env))))
+      const calldata = await runEffect(program.pipe(Effect.provide(swapServiceLayer(c.env))))
       // Phase 4 fee invariant: swap calldata carries no protocol fee; additive indicator only.
       return c.json({ ...calldata, protocolFee: ZERO_PROTOCOL_FEE_BREAKDOWN })
     } catch (err) {
