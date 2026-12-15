@@ -1,5 +1,5 @@
 import { Context, Effect, Layer } from "effect"
-import { SqlClient } from "effect/unstable/sql"
+import { SqlClient } from "effect/sql"
 import { createPublicClient, http } from "viem"
 import { insertLiquidityEvent } from "../db/queries"
 import type { RawLog } from "./v3-liquidity-events"
