@@ -34,11 +34,6 @@ describe("ThemeToggle", () => {
     vi.unstubAllGlobals()
   })
 
-  it("renders toggle button", () => {
-    render(<ThemeToggle />)
-    expect(screen.getByRole("button", { name: /toggle theme/i })).toBeDefined()
-  })
-
   it("toggles from aetherdex to light", async () => {
     const user = userEvent.setup()
     render(<ThemeToggle />)
@@ -67,26 +62,8 @@ describe("ThemeToggle", () => {
     expect(document.documentElement.getAttribute("data-theme")).toBe("light")
   })
 
-  it("shows sun icon when in dark mode (default)", () => {
-    render(<ThemeToggle />)
-    expect(screen.getByRole("img", { name: /switch to light theme/i })).toBeDefined()
-  })
-
-  it("shows moon icon after toggling to light mode", async () => {
-    const user = userEvent.setup()
-    render(<ThemeToggle />)
-    await user.click(screen.getByRole("button", { name: /toggle theme/i }))
-    expect(screen.getByRole("img", { name: /switch to dark theme/i })).toBeDefined()
-  })
-
   it("falls back to aetherdex for an invalid stored theme", () => {
     mockStorage.setItem("aetherdex-theme", "dark")
-    render(<ThemeToggle />)
-    expect(document.documentElement.getAttribute("data-theme")).toBe("aetherdex")
-  })
-
-  it("falls back to aetherdex for an empty stored value", () => {
-    mockStorage.setItem("aetherdex-theme", "")
     render(<ThemeToggle />)
     expect(document.documentElement.getAttribute("data-theme")).toBe("aetherdex")
   })

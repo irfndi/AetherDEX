@@ -5,7 +5,7 @@
  */
 
 import { Context, Effect, Layer } from "effect"
-import { SqlClient } from "effect/unstable/sql"
+import { SqlClient } from "effect/sql"
 import { listLiquidityEvents, updateLiquidityPosition, updateV4LiquidityPosition } from "../db/queries"
 import { type LiquidityPosition, rowToLiquidityPosition } from "../db/schema"
 import type { V3LiquidityEvent } from "./v3-liquidity-events"

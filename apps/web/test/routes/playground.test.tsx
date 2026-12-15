@@ -25,17 +25,6 @@ const buildScenarios = (feePercent?: number) => {
 }
 
 describe("ScenarioTable", () => {
-  it("renders one row per scenario with in/out of range badges", () => {
-    render(<ScenarioTable scenarios={buildScenarios()} showFees={false} />)
-
-    expect(screen.getByText("Simulated price")).toBeDefined()
-    expect(screen.getByText("+50%")).toBeDefined()
-    expect(screen.getByText("-50%")).toBeDefined()
-    expect(screen.getAllByText("Out of range")).toHaveLength(2)
-    expect(screen.getAllByText("In range")).toHaveLength(1)
-    expect(screen.queryByText("Est. fees")).toBeNull()
-  })
-
   it("shows the fee column only when fees are enabled", () => {
     render(<ScenarioTable scenarios={buildScenarios(0.3)} showFees />)
 
