@@ -1,17 +1,21 @@
 import { act, renderHook } from "@testing-library/react"
-import { afterEach, describe, expect, it, vi } from "vitest"
+import type { ReactNode } from "react"
+import { createElement, StrictMode } from "react"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { useSiweAuth } from "../../src/hooks/useSiweAuth"
 
-const { ADDRESS, SIGNATURE, disconnectMock } = vi.hoisted(() => ({
+const { ADDRESS, SIGNATURE, accountState, disconnectMock, signMessageAsync } = vi.hoisted(() => ({
   ADDRESS: "0x1234567890123456789012345678901234567890",
   SIGNATURE: "0xsignature",
+  accountState: { address: "0x1234567890123456789012345678901234567890" },
   disconnectMock: vi.fn(),
+  signMessageAsync: vi.fn(),
 }))
 
 vi.mock("wagmi", () => ({
-  useAccount: () => ({ address: ADDRESS, chainId: 1, isConnected: true }),
+  useAccount: () => ({ address: accountState.address, chainId: 1, isConnected: true }),
   useDisconnect: () => ({ disconnect: disconnectMock }),
-  useSignMessage: () => ({ signMessageAsync: vi.fn().mockResolvedValue(SIGNATURE) }),
+  useSignMessage: () => ({ signMessageAsync }),
 }))
 
 const FUTURE_MS = Date.now() + 24 * 60 * 60 * 1000
@@ -34,11 +38,19 @@ const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
 })
 
 describe("useSiweAuth", () => {
+  beforeEach(() => {
+    signMessageAsync.mockReset()
+    signMessageAsync.mockResolvedValue(SIGNATURE)
+  })
+
   afterEach(() => {
     vi.unstubAllGlobals()
     vi.restoreAllMocks()
     sessionStorage.clear()
+    accountState.address = ADDRESS
     disconnectMock.mockClear()
+    signMessageAsync.mockReset()
+    signMessageAsync.mockResolvedValue(SIGNATURE)
     fetchMock.mockClear()
   })
 
@@ -74,6 +86,68 @@ describe("useSiweAuth", () => {
     )
     expect(sessionStorage.getItem("aetherdex-auth-token")).toBeNull()
     expect(disconnectMock).toHaveBeenCalledOnce()
+  })
+
+  it("restores a valid stored session on mount instead of forcing a fresh sign-in", () => {
+    sessionStorage.setItem("aetherdex-auth-token", "tok-stored")
+    sessionStorage.setItem("aetherdex-auth-expires-at", String(FUTURE_MS))
+
+    const { result } = renderHook(() => useSiweAuth())
+
+    expect(result.current.isAuthenticated).toBe(true)
+    expect(result.current.token).toBe("tok-stored")
+  })
+
+  it("starts unauthenticated when the stored token has expired", () => {
+    sessionStorage.setItem("aetherdex-auth-token", "tok-stored")
+    sessionStorage.setItem("aetherdex-auth-expires-at", String(PAST_MS))
+
+    const { result } = renderHook(() => useSiweAuth())
+
+    expect(result.current.isAuthenticated).toBe(false)
+    expect(result.current.token).toBeUndefined()
+    expect(sessionStorage.getItem("aetherdex-auth-token")).toBeNull()
+  })
+
+  it("does not store a session when the account changes during sign-in", async () => {
+    vi.stubGlobal("fetch", fetchMock)
+    let resolveSign: (signature: string) => void = () => {}
+    signMessageAsync.mockImplementationOnce(
+      () =>
+        new Promise<string>((resolve) => {
+          resolveSign = resolve
+        }),
+    )
+    const { result, rerender } = renderHook(() => useSiweAuth())
+
+    let signPromise: Promise<void> = Promise.resolve()
+    await act(async () => {
+      signPromise = result.current.signIn()
+    })
+    await act(async () => {
+      accountState.address = "0x9999999999999999999999999999999999999999"
+      rerender()
+    })
+    await act(async () => {
+      resolveSign(SIGNATURE)
+      await signPromise
+    })
+
+    expect(result.current.isAuthenticated).toBe(false)
+    expect(sessionStorage.getItem("aetherdex-auth-token")).toBeNull()
+  })
+
+  it("signs in after a StrictMode remount (mounted guard resets on remount)", async () => {
+    vi.stubGlobal("fetch", fetchMock)
+    const { result } = renderHook(() => useSiweAuth(), {
+      wrapper: ({ children }: { children: ReactNode }) => createElement(StrictMode, null, children),
+    })
+
+    await act(async () => {
+      await result.current.signIn()
+    })
+
+    expect(result.current.isAuthenticated).toBe(true)
   })
 
   it("treats an expired stored token as unauthenticated: no logout call, token dropped", async () => {

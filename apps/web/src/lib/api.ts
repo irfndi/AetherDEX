@@ -13,6 +13,17 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null
 }
 
+/**
+ * Abort errors keep their identity: TanStack Query treats a rejected
+ * AbortError from a cancelled queryFn as cancellation, not a failure to
+ * surface (and retry). Everything else is wrapped with the call-site label.
+ */
+function fetchError(label: string, cause: unknown): Error | DOMException {
+  if (cause instanceof DOMException && cause.name === "AbortError") return cause
+  if (cause instanceof Error && cause.name === "AbortError") return cause
+  return new Error(`${label}: ${String(cause)}`)
+}
+
 export interface ListPoolsOptions {
   sortBy?: "tvl" | "volume" | "fees" | "created"
   sortDirection?: "asc" | "desc"
@@ -34,7 +45,7 @@ export async function listPools(limit = 50, offset = 0, options: ListPoolsOption
   try {
     res = await fetch(`${API_URL}/pools?${params.toString()}`, { signal: options.signal ?? null })
   } catch (e) {
-    throw new Error(`Pools fetch failed: ${String(e)}`)
+    throw fetchError("Pools fetch failed", e)
   }
   if (!res.ok) {
     throw new Error(`Pools fetch failed: HTTP ${res.status}`)
@@ -43,7 +54,7 @@ export async function listPools(limit = 50, offset = 0, options: ListPoolsOption
   try {
     json = await res.json()
   } catch (e) {
-    throw new Error(`Pools parse failed: ${String(e)}`)
+    throw fetchError("Pools parse failed", e)
   }
   return decodePoolListResponse(json)
 }
@@ -69,7 +80,7 @@ export async function fetchTokens(options: FetchTokensOptions = {}) {
   try {
     res = await fetch(`${API_URL}/tokens?${params.toString()}`, { signal: options.signal ?? null })
   } catch (e) {
-    throw new Error(`Tokens fetch failed: ${String(e)}`)
+    throw fetchError("Tokens fetch failed", e)
   }
   if (!res.ok) {
     throw new Error(`Tokens fetch failed: HTTP ${res.status}`)
@@ -78,7 +89,7 @@ export async function fetchTokens(options: FetchTokensOptions = {}) {
   try {
     json = await res.json()
   } catch (e) {
-    throw new Error(`Tokens parse failed: ${String(e)}`)
+    throw fetchError("Tokens parse failed", e)
   }
   return decodeTokenListResponse(json)
 }
@@ -88,7 +99,7 @@ export async function fetchTokenByAddress(address: string, signal?: AbortSignal)
   try {
     res = await fetch(`${API_URL}/tokens/${address}`, { signal: signal ?? null })
   } catch (e) {
-    throw new Error(`Token fetch failed: ${String(e)}`)
+    throw fetchError("Token fetch failed", e)
   }
   if (res.status === 404) {
     return null

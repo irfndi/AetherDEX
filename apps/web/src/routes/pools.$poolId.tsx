@@ -1,31 +1,24 @@
 import { useQuery } from "@tanstack/react-query"
 import { createFileRoute, Link } from "@tanstack/react-router"
 import { DexScreenerChart } from "../components/DexScreenerChart"
-import { LiquidityForm, type Pool, type Token } from "../components/liquidity/LiquidityForm"
+import { LiquidityForm, type Pool } from "../components/liquidity/LiquidityForm"
 import { TokenChip } from "../components/TokenChip"
 import { Button } from "../components/ui/Button"
 import { Card, CardBody } from "../components/ui/Card"
 import { Stat } from "../components/ui/Stat"
-import { API_URL } from "../lib/api"
+import { API_URL, fetchTokenByAddress } from "../lib/api"
 
 export const Route = createFileRoute("/pools/$poolId")({
   component: PoolDetailPage,
   loader: ({ params }) => ({ poolId: params.poolId }),
 })
 
-async function fetchPool(poolId: string): Promise<Pool | null> {
-  const res = await fetch(`${API_URL}/pools/${poolId}`)
+async function fetchPool(poolId: string, signal: AbortSignal): Promise<Pool | null> {
+  const res = await fetch(`${API_URL}/pools/${poolId}`, { signal })
   if (res.status === 404) return null
   if (!res.ok) throw new Error(`Failed to load pool: HTTP ${res.status}`)
   const data = (await res.json()) as { pool: Pool }
   return data.pool ?? null
-}
-
-async function fetchPoolToken(address: string): Promise<Token | null> {
-  const res = await fetch(`${API_URL}/tokens/${address}`)
-  if (!res.ok) return null
-  const data = (await res.json()) as { token?: Token }
-  return data.token ?? null
 }
 
 function PoolDetailPage() {
@@ -33,22 +26,24 @@ function PoolDetailPage() {
 
   const poolQuery = useQuery({
     queryKey: ["pool", poolId],
-    queryFn: () => fetchPool(poolId),
+    queryFn: ({ signal }) => fetchPool(poolId, signal),
     staleTime: 30_000,
   })
 
   const pool = poolQuery.data ?? null
 
+  // Token metadata goes through the shared schema-decoded client (the local
+  // Token shape only needs address/symbol/name/decimals from it).
   const token0Query = useQuery({
     queryKey: ["token", pool?.token0Address],
-    queryFn: () => (pool ? fetchPoolToken(pool.token0Address) : Promise.resolve(null)),
+    queryFn: ({ signal }) => (pool ? fetchTokenByAddress(pool.token0Address, signal) : Promise.resolve(null)),
     enabled: pool !== null && pool !== undefined,
     staleTime: 60_000,
   })
 
   const token1Query = useQuery({
     queryKey: ["token", pool?.token1Address],
-    queryFn: () => (pool ? fetchPoolToken(pool.token1Address) : Promise.resolve(null)),
+    queryFn: ({ signal }) => (pool ? fetchTokenByAddress(pool.token1Address, signal) : Promise.resolve(null)),
     enabled: pool !== null && pool !== undefined,
     staleTime: 60_000,
   })

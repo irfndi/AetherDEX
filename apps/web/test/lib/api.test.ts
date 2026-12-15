@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { fetchTokens, listPools } from "../../src/lib/api"
+import { fetchTokenByAddress, fetchTokens, listPools } from "../../src/lib/api"
 
 describe("api client", () => {
   afterEach(() => {
@@ -16,5 +16,13 @@ describe("api client", () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("nope", { status: 503 })))
 
     await expect(fetchTokens()).rejects.toThrow(/HTTP 503/)
+  })
+
+  it("preserves AbortError identity instead of wrapping it in a generic fetch error", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new DOMException("The operation was aborted.", "AbortError")))
+
+    await expect(listPools()).rejects.toMatchObject({ name: "AbortError" })
+    await expect(fetchTokens()).rejects.toMatchObject({ name: "AbortError" })
+    await expect(fetchTokenByAddress("0xabc")).rejects.toMatchObject({ name: "AbortError" })
   })
 })
