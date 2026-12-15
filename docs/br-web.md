@@ -17,15 +17,15 @@ node scripts/measure-bundle.mjs
 
 Vite build output (largest chunks, gzip as reported by Vite):
 
-| chunk | raw | gzip |
-|---|---:|---:|
+| chunk                                                               |      raw |     gzip |
+| ------------------------------------------------------------------- | -------: | -------: |
 | `react-*.js` (mostly `@reown/appkit`, 342 sources in its sourcemap) | 818.3 kB | 214.6 kB |
-| `index-*.js` (router/query/wagmi entry) | 249.2 kB | 80.3 kB |
-| `swap-*.js` (mostly framer-motion/motion-dom, 261 sources) | 141.7 kB | 46.5 kB |
-| `_esm-*.js` (viem via AppKit adapter) | 122.3 kB | 36.9 kB |
-| `index-*.css` (Tailwind 4 + DaisyUI default themes) | 117.2 kB | 19.3 kB |
-| `ccip-*.js` (viem CCIP via adapter transports) | 111.0 kB | 31.7 kB |
-| `api-*.js` (Effect runtime + shared schemas) | 73.8 kB | 24.1 kB |
+| `index-*.js` (router/query/wagmi entry)                             | 249.2 kB |  80.3 kB |
+| `swap-*.js` (mostly framer-motion/motion-dom, 261 sources)          | 141.7 kB |  46.5 kB |
+| `_esm-*.js` (viem via AppKit adapter)                               | 122.3 kB |  36.9 kB |
+| `index-*.css` (Tailwind 4 + DaisyUI default themes)                 | 117.2 kB |  19.3 kB |
+| `ccip-*.js` (viem CCIP via adapter transports)                      | 111.0 kB |  31.7 kB |
+| `api-*.js` (Effect runtime + shared schemas)                        |  73.8 kB |  24.1 kB |
 
 Totals from `measure-bundle.mjs`:
 
@@ -54,14 +54,14 @@ Largest-dep findings (from sourcemap source lists):
 
 ## After (BR changes, with `VITE_REOWN_PROJECT_ID` set as in production)
 
-| metric | baseline | after | change |
-|---|---:|---:|---:|
-| dist total (raw, incl. maps) | 10,690.6 KiB | 843.2 KiB | **−92.1%** |
-| JS total (37 chunks) gzip | 563.2 KiB | 236.3 KiB | **−58.0%** |
-| JS total brotli | 472.4 KiB | 207.8 KiB | −56.0% |
+| metric                                               |      baseline |         after |     change |
+| ---------------------------------------------------- | ------------: | ------------: | ---------: |
+| dist total (raw, incl. maps)                         |  10,690.6 KiB |     843.2 KiB | **−92.1%** |
+| JS total (37 chunks) gzip                            |     563.2 KiB |     236.3 KiB | **−58.0%** |
+| JS total brotli                                      |     472.4 KiB |     207.8 KiB |     −56.0% |
 | **Initial payload gzip** (index.html refs incl. CSS) | **411.3 KiB** | **178.4 KiB** | **−56.6%** |
-| Initial payload brotli | 338.2 KiB | 156.1 KiB | −53.8% |
-| CSS raw | 117.2 KiB | 111.3 KiB | −5.0% |
+| Initial payload brotli                               |     338.2 KiB |     156.1 KiB |     −53.8% |
+| CSS raw                                              |     117.2 KiB |     111.3 KiB |      −5.0% |
 
 Largest chunks after: `index-*.js` 278.4 KiB raw (88.7 gzip; router/query/
 wagmi/react-dom entry), `useWalletClient-*.js` 114.4 (33.5; viem via wagmi
