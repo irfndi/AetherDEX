@@ -44,15 +44,15 @@ vectors from `apps/api/test/services/quote-engine.test.ts` and aborts if the
 harness disagrees with production behavior. Timing: warmup batches untimed,
 then 5 timed batches; median reported (min in table).
 
-| Scenario | Workload (source of size) | Batch | Median ms/batch | Min ms | µs/op | ops/s |
-|---|---|---|---|---|---|---|
-| `quote_no_ticks_fee3000` | 0 initialized ticks, fee 3000, amountIn 1e18, L=1e18 @ tick 0 (`quote-engine.test.ts:72`) | 200 | 74.09 | 57.37 | 370 | 2,699 |
-| `quote_cross1_4ticks_fee0` | 4 ticks, fee 0, amountIn 8e15 crosses exactly 1 tick (`quote-engine.test.ts:143`) | 200 | 49.93 | 44.14 | 250 | 4,005 |
-| `quote_wide_256ticks` | 256 ticks @60-spacing below 0, fee 3000, amountIn 5e15, L0=1e17, crosses 15 | 100 | 46.12 | 41.11 | 461 | 2,168 |
-| `quote_wide_1024ticks` | 1024 ticks (512/side scan cap, `chain-state-reader.ts` `MAX_SCAN_EACH_SIDE=512`), same amount/crossings as above | 100 | 340.22 | 127.72 | 3,402 | 294 |
-| `token_validate_10000` | 10,000 valid chainId=1 entries = `MAX_TOKENS` cap (`lib/token-list.ts:27`) | 5 | 910.76 | 853.22 | 182,153 | 5.5 |
-| `token_validate_mixed_chains_10000` | 10,000 entries, half chainId=137 (filtered) | 5 | 255.05 | 196.94 | 51,010 | 19.6 |
-| `reducer_10k_events_100_positions` | 10,000 events / 100 tokenIds (position page default limit=100, `position.service.ts:75`), shuffled | 5 | 25.86 | 18.18 | 5,172 | 193 |
+| Scenario                            | Workload (source of size)                                                                                        | Batch | Median ms/batch | Min ms | µs/op   | ops/s |
+| ----------------------------------- | ---------------------------------------------------------------------------------------------------------------- | ----- | --------------- | ------ | ------- | ----- |
+| `quote_no_ticks_fee3000`            | 0 initialized ticks, fee 3000, amountIn 1e18, L=1e18 @ tick 0 (`quote-engine.test.ts:72`)                        | 200   | 74.09           | 57.37  | 370     | 2,699 |
+| `quote_cross1_4ticks_fee0`          | 4 ticks, fee 0, amountIn 8e15 crosses exactly 1 tick (`quote-engine.test.ts:143`)                                | 200   | 49.93           | 44.14  | 250     | 4,005 |
+| `quote_wide_256ticks`               | 256 ticks @60-spacing below 0, fee 3000, amountIn 5e15, L0=1e17, crosses 15                                      | 100   | 46.12           | 41.11  | 461     | 2,168 |
+| `quote_wide_1024ticks`              | 1024 ticks (512/side scan cap, `chain-state-reader.ts` `MAX_SCAN_EACH_SIDE=512`), same amount/crossings as above | 100   | 340.22          | 127.72 | 3,402   | 294   |
+| `token_validate_10000`              | 10,000 valid chainId=1 entries = `MAX_TOKENS` cap (`lib/token-list.ts:27`)                                       | 5     | 910.76          | 853.22 | 182,153 | 5.5   |
+| `token_validate_mixed_chains_10000` | 10,000 entries, half chainId=137 (filtered)                                                                      | 5     | 255.05          | 196.94 | 51,010  | 19.6  |
+| `reducer_10k_events_100_positions`  | 10,000 events / 100 tokenIds (position page default limit=100, `position.service.ts:75`), shuffled               | 5     | 25.86           | 18.18  | 5,172   | 193   |
 
 Observations for sibling PERF agents (measured, not fixed here — out of scope):
 
@@ -85,10 +85,10 @@ deps cache **warm** (`node_modules/.vite` present). `VITE_API_URL` was set to
 `http://localhost:8080` for measurement only because `vite.config.ts:8-12`
 refuses production builds without it — never deploy that dist.
 
-| Run | Wall (tsr+tsc+vite) | Vite alone | dist total | JS/CSS/HTML | Sourcemaps | JS/CSS gzip |
-|---|---|---|---|---|---|---|
-| First | 16.66 s | 9.15 s (7,447 modules) | 11,092 KB | 2,025,061 B | 8,962,719 B (81%) | 598,906 B |
-| Second (warm tsc cache) | 8.67 s | — | identical bytes | identical | identical | identical |
+| Run                     | Wall (tsr+tsc+vite) | Vite alone             | dist total      | JS/CSS/HTML | Sourcemaps        | JS/CSS gzip |
+| ----------------------- | ------------------- | ---------------------- | --------------- | ----------- | ----------------- | ----------- |
+| First                   | 16.66 s             | 9.15 s (7,447 modules) | 11,092 KB       | 2,025,061 B | 8,962,719 B (81%) | 598,906 B   |
+| Second (warm tsc cache) | 8.67 s              | —                      | identical bytes | identical   | identical         | identical   |
 
 Largest shipped JS: `react-*.js` 818,267 B raw, `index-*.js` 249,242 B raw.
 `sourcemap: true` (`vite.config.ts:34`) makes maps 4.4× the asset bytes —
@@ -113,18 +113,18 @@ forge snapshot --match-contract AetherHookTest --fuzz-runs 16 --fuzz-seed 42 \
 Committed snapshot: `tooling/perf/forge-gas-snapshot.txt` (36 tests, all pass).
 Key rows (swap/observation path):
 
-| Test | Gas |
-|---|---|
-| `test_afterSwap_recordsObservationFromPoolState` | 81,245 |
-| `test_afterSwap_emitsObservationRecorded` | 79,073 |
-| `test_afterSwap_returnsCorrectSelector` | 67,253 |
-| `test_afterSwap_identicalTimestamp_foldsInPlace` | 89,442 |
-| `test_afterSwap_multipleSwaps_accumulateObservations` | 161,956 |
-| `test_afterSwap_recordsTickNotExecutionPrice` | 139,248 |
-| `test_afterSwap_noObservationWhenZeroAmountIn/Out` | 18,471 / 18,455 |
-| `test_beforeSwap_succeedsFromPoolManager` | 12,724 |
-| `testFuzz_twoTickTimeWeighting` (μ, 16 runs, seed 42) | 146,966 |
-| `test_getCurrentTwap_circularBufferOverflow` | 34,593,988 |
+| Test                                                  | Gas             |
+| ----------------------------------------------------- | --------------- |
+| `test_afterSwap_recordsObservationFromPoolState`      | 81,245          |
+| `test_afterSwap_emitsObservationRecorded`             | 79,073          |
+| `test_afterSwap_returnsCorrectSelector`               | 67,253          |
+| `test_afterSwap_identicalTimestamp_foldsInPlace`      | 89,442          |
+| `test_afterSwap_multipleSwaps_accumulateObservations` | 161,956         |
+| `test_afterSwap_recordsTickNotExecutionPrice`         | 139,248         |
+| `test_afterSwap_noObservationWhenZeroAmountIn/Out`    | 18,471 / 18,455 |
+| `test_beforeSwap_succeedsFromPoolManager`             | 12,724          |
+| `testFuzz_twoTickTimeWeighting` (μ, 16 runs, seed 42) | 146,966         |
+| `test_getCurrentTwap_circularBufferOverflow`          | 34,593,988      |
 
 The last row is a test-loop cost (drives the 1024-slot buffer around), not a
 single-call cost — do not quote it as per-call TWAP gas. Note the zero-amount
@@ -139,33 +139,33 @@ overlap — relative ranking only). Both suites fully pass (web 33 files, api
 
 Web top-10 (`apps/web`):
 
-| # | File | Wall ms | Test ms | Tests |
-|---|---|---|---|---|
-| 1 | `test/components/TokenSearch.test.tsx` | 4,378.2 | 4,378.1 | 19 |
-| 2 | `test/components/PoolStats.test.tsx` | 435.9 | 434.3 | 7 |
-| 3 | `test/hooks/useWebSocket.test.ts` | 435.6 | 434.5 | 13 |
-| 4 | `test/components/components.test.tsx` | 407.2 | 406.6 | 22 |
-| 5 | `test/components/ThemeToggle.test.tsx` | 301.2 | 300.8 | 11 |
-| 6 | `test/components/PriceTicker.test.tsx` | 274.4 | 272.9 | 13 |
-| 7 | `test/components/ui.test.tsx` | 271.7 | 269.3 | 40 |
-| 8 | `test/components/WalletConnect.test.tsx` | 261.4 | 260.8 | 6 |
-| 9 | `test/components/RangeSelector.test.tsx` | 220.8 | 219.7 | 5 |
-| 10 | `test/hooks/useSiweAuth.test.ts` | 198.7 | 197.9 | 3 |
+| #   | File                                     | Wall ms | Test ms | Tests |
+| --- | ---------------------------------------- | ------- | ------- | ----- |
+| 1   | `test/components/TokenSearch.test.tsx`   | 4,378.2 | 4,378.1 | 19    |
+| 2   | `test/components/PoolStats.test.tsx`     | 435.9   | 434.3   | 7     |
+| 3   | `test/hooks/useWebSocket.test.ts`        | 435.6   | 434.5   | 13    |
+| 4   | `test/components/components.test.tsx`    | 407.2   | 406.6   | 22    |
+| 5   | `test/components/ThemeToggle.test.tsx`   | 301.2   | 300.8   | 11    |
+| 6   | `test/components/PriceTicker.test.tsx`   | 274.4   | 272.9   | 13    |
+| 7   | `test/components/ui.test.tsx`            | 271.7   | 269.3   | 40    |
+| 8   | `test/components/WalletConnect.test.tsx` | 261.4   | 260.8   | 6     |
+| 9   | `test/components/RangeSelector.test.tsx` | 220.8   | 219.7   | 5     |
+| 10  | `test/hooks/useSiweAuth.test.ts`         | 198.7   | 197.9   | 3     |
 
 API top-10 (`apps/api`, Cloudflare workers pool):
 
-| # | File | Wall ms | Test ms | Tests |
-|---|---|---|---|---|
-| 1 | `test/circuit-breaker.test.ts` | 5,091.0 | 5,091.0 | 9 |
-| 2 | `test/positions-reconcile.test.ts` | 2,220.0 | 2,220.0 | 7 |
-| 3 | `test/rate-limit.test.ts` | 2,126.0 | 2,126.0 | 10 |
-| 4 | `test/auth-flow.test.ts` | 2,099.0 | 2,098.0 | 8 |
-| 5 | `test/v3-quote.test.ts` | 1,479.0 | 1,479.0 | 11 |
-| 6 | `test/volume-alerts.test.ts` | 1,134.0 | 1,134.0 | 16 |
-| 7 | `test/positions-route-validation.test.ts` | 894.0 | 894.0 | 9 |
-| 8 | `test/swap-record.test.ts` | 852.0 | 850.0 | 9 |
-| 9 | `test/price-guard.test.ts` | 788.0 | 787.0 | 7 |
-| 10 | `test/siwe-nonce-do.test.ts` | 662.0 | 661.0 | 4 |
+| #   | File                                      | Wall ms | Test ms | Tests |
+| --- | ----------------------------------------- | ------- | ------- | ----- |
+| 1   | `test/circuit-breaker.test.ts`            | 5,091.0 | 5,091.0 | 9     |
+| 2   | `test/positions-reconcile.test.ts`        | 2,220.0 | 2,220.0 | 7     |
+| 3   | `test/rate-limit.test.ts`                 | 2,126.0 | 2,126.0 | 10    |
+| 4   | `test/auth-flow.test.ts`                  | 2,099.0 | 2,098.0 | 8     |
+| 5   | `test/v3-quote.test.ts`                   | 1,479.0 | 1,479.0 | 11    |
+| 6   | `test/volume-alerts.test.ts`              | 1,134.0 | 1,134.0 | 16    |
+| 7   | `test/positions-route-validation.test.ts` | 894.0   | 894.0   | 9     |
+| 8   | `test/swap-record.test.ts`                | 852.0   | 850.0   | 9     |
+| 9   | `test/price-guard.test.ts`                | 788.0   | 787.0   | 7     |
+| 10  | `test/siwe-nonce-do.test.ts`              | 662.0   | 661.0   | 4     |
 
 Two files are ~10× their runner-up, with test time ≈ wall time (assertions
 themselves slow, not imports): `TokenSearch.test.tsx` (4.38 s) and
