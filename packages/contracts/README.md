@@ -22,11 +22,11 @@ Exactly three vendored copies compile. `remappings.txt` declares them and
 `auto_detect_remappings = false` in `foundry.toml` stops vendored libs from
 exporting their own nested remappings into the build:
 
-| Consumed as | Canonical copy | Pin |
-| --- | --- | --- |
+| Consumed as                | Canonical copy                          | Pin                                       |
+| -------------------------- | --------------------------------------- | ----------------------------------------- |
 | `@openzeppelin/contracts/` | `lib/openzeppelin-contracts/contracts/` | submodule `77bc5642` (see pin note below) |
-| `@uniswap/v4-core/` | `lib/v4-core/` | submodule `d153b048` (v4-core 1.0.2) |
-| `forge-std/` | `lib/forge-std/src/` | submodule `ebc60f50` (post-v1.12.0) |
+| `@uniswap/v4-core/`        | `lib/v4-core/`                          | submodule `d153b048` (v4-core 1.0.2)      |
+| `forge-std/`               | `lib/forge-std/src/`                    | submodule `ebc60f50` (post-v1.12.0)       |
 
 Setup is a plain (non-recursive) init — nested copies are never compiled, so
 `--recursive` only pulls ≥11 MB of dead duplicates:
@@ -92,14 +92,14 @@ forge script script/Deploy.s.sol --rpc-url sepolia --broadcast  # Deploy to Sepo
 Robinhood Chain (and any future Uniswap-v4 network). `script/Verify.s.sol` is a read-only
 post-deploy gate for the immutable Phase-4 shape.
 
-| Env var | Required | Notes |
-| --- | --- | --- |
-| `DEPLOYER_PRIVATE_KEY` | yes | broadcast EOA; also the CREATE2 hook deployer |
-| `AETHERDEX_TREASURY` | yes | fee treasury multisig — **config, not a secret** |
-| `POOL_MANAGER` | no | target network's V4 PoolManager (defaults to canonical Sepolia) |
-| `NETWORK_NAME` | no | label echoed in the summary (default `Sepolia`) |
-| `AETHERDEX_PROTOCOL_FEE_BPS` | no | entry fee in bps (default `10` = locked 0.1%) |
-| `AETHERDEX_HOOK` / `AETHERDEX_FACTORY` / `AETHERDEX_ROUTER` / `AETHERDEX_POSITION_MANAGER` | no | reuse an already-deployed contract instead of redeploying |
+| Env var                                                                                    | Required | Notes                                                           |
+| ------------------------------------------------------------------------------------------ | -------- | --------------------------------------------------------------- |
+| `DEPLOYER_PRIVATE_KEY`                                                                     | yes      | broadcast EOA; also the CREATE2 hook deployer                   |
+| `AETHERDEX_TREASURY`                                                                       | yes      | fee treasury multisig — **config, not a secret**                |
+| `POOL_MANAGER`                                                                             | no       | target network's V4 PoolManager (defaults to canonical Sepolia) |
+| `NETWORK_NAME`                                                                             | no       | label echoed in the summary (default `Sepolia`)                 |
+| `AETHERDEX_PROTOCOL_FEE_BPS`                                                               | no       | entry fee in bps (default `10` = locked 0.1%)                   |
+| `AETHERDEX_HOOK` / `AETHERDEX_FACTORY` / `AETHERDEX_ROUTER` / `AETHERDEX_POSITION_MANAGER` | no       | reuse an already-deployed contract instead of redeploying       |
 
 ```bash
 # Deploy (Sepolia)

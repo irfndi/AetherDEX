@@ -11,15 +11,15 @@
 
 ## 1. Usage inventory (what actually loads each SDK)
 
-| Consumer | Imports | Used for |
-| --- | --- | --- |
-| `apps/api/src/services/quote-engine.ts` | `sdk-core` (`Token`, `CurrencyAmount`, `Currency`), `v3-sdk` (`Tick`, `TickList`, `TickDataProvider`), `v4-sdk` (`Pool`) | Exact-input swap simulation over a StateView snapshot; ticks stepped with canonical `SwapMath`/`TickMath` |
-| `apps/api/src/services/chain-state-reader.ts` | `sdk-core` (`Token`), `v4-sdk` (`Pool`) | `Pool.getPoolId` only — deterministic PoolId for StateView reads |
-| `apps/api/src/services/tick-bounds.ts` | `v3-sdk` (`TickMath`) — **new in this PR** | `MIN_TICK`/`MAX_TICK` (was hand-rolled `±887272`) |
-| `apps/api/test/services/quote-engine.test.ts` | `v3-sdk` (`SwapMath`, `TickMath`) | Independent oracle for the quote-engine math |
-| `apps/web/src/lib/v3-liquidity.ts` | `sdk-core` (`Token`, `CurrencyAmount`, `Percent`), `v3-sdk` (`Pool`, `Position`, `NonfungiblePositionManager`, `nearestUsableTick`, `FeeAmount`, `MethodParameters`) | v3 mint/remove/create calldata + tick snapping |
-| `apps/web/src/lib/v4-liquidity.ts` | `sdk-core` (`Token`), `v4-sdk` (`Pool`, `Position`) | v4 single-sided zap liquidity math (`Position.fromAmounts`) |
-| `apps/web/test/lib/v3-liquidity.test.ts` | `v3-sdk` (`FeeAmount`) | Fixture fee tier |
+| Consumer                                      | Imports                                                                                                                                                              | Used for                                                                                                  |
+| --------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `apps/api/src/services/quote-engine.ts`       | `sdk-core` (`Token`, `CurrencyAmount`, `Currency`), `v3-sdk` (`Tick`, `TickList`, `TickDataProvider`), `v4-sdk` (`Pool`)                                             | Exact-input swap simulation over a StateView snapshot; ticks stepped with canonical `SwapMath`/`TickMath` |
+| `apps/api/src/services/chain-state-reader.ts` | `sdk-core` (`Token`), `v4-sdk` (`Pool`)                                                                                                                              | `Pool.getPoolId` only — deterministic PoolId for StateView reads                                          |
+| `apps/api/src/services/tick-bounds.ts`        | `v3-sdk` (`TickMath`) — **new in this PR**                                                                                                                           | `MIN_TICK`/`MAX_TICK` (was hand-rolled `±887272`)                                                         |
+| `apps/api/test/services/quote-engine.test.ts` | `v3-sdk` (`SwapMath`, `TickMath`)                                                                                                                                    | Independent oracle for the quote-engine math                                                              |
+| `apps/web/src/lib/v3-liquidity.ts`            | `sdk-core` (`Token`, `CurrencyAmount`, `Percent`), `v3-sdk` (`Pool`, `Position`, `NonfungiblePositionManager`, `nearestUsableTick`, `FeeAmount`, `MethodParameters`) | v3 mint/remove/create calldata + tick snapping                                                            |
+| `apps/web/src/lib/v4-liquidity.ts`            | `sdk-core` (`Token`), `v4-sdk` (`Pool`, `Position`)                                                                                                                  | v4 single-sided zap liquidity math (`Position.fromAmounts`)                                               |
+| `apps/web/test/lib/v3-liquidity.test.ts`      | `v3-sdk` (`FeeAmount`)                                                                                                                                               | Fixture fee tier                                                                                          |
 
 `apps/api/vitest.config.ts` pre-bundles all three SDKs for the Workers test pool and aliases the
 `ethers@5`/`@ethersproject/*` bare specifiers they hard-import to a viem-backed shim — unchanged,
@@ -35,11 +35,11 @@ live quoter with client-side simulation would be a behavior change, not a unific
 Before this PR the two apps resolved **two different copies** of every SDK (`bun.lock` carried both
 `@aetherdex/web/@uniswap/*` nested entries and root entries):
 
-| Dep | api (before) | web (before) | Latest | **Unified (both apps)** |
-| --- | --- | --- | --- | --- |
-| `@uniswap/sdk-core` | `^7.18.0` | `^7.19.0` | **7.22.0** | `^7.22.0` |
-| `@uniswap/v3-sdk` | `^3.31.0` | `^3.31.1` | **3.31.11** | `^3.31.11` |
-| `@uniswap/v4-sdk` | `^2.3.0` | `^2.3.1` | **2.4.7** | `^2.4.7` |
+| Dep                 | api (before) | web (before) | Latest      | **Unified (both apps)** |
+| ------------------- | ------------ | ------------ | ----------- | ----------------------- |
+| `@uniswap/sdk-core` | `^7.18.0`    | `^7.19.0`    | **7.22.0**  | `^7.22.0`               |
+| `@uniswap/v3-sdk`   | `^3.31.0`    | `^3.31.1`    | **3.31.11** | `^3.31.11`              |
+| `@uniswap/v4-sdk`   | `^2.3.0`     | `^2.3.1`     | **2.4.7**   | `^2.4.7`                |
 
 The triple is internally consistent at latest (registry dependency ranges, queried 2026-12-13):
 `v3-sdk@3.31.11` requires `sdk-core ^7.22.0`; `v4-sdk@2.4.7` requires `v3-sdk ^3.31.11` **and**

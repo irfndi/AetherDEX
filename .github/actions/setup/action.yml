@@ -6,7 +6,7 @@
 # build, not from pretending the tag is a pin. The "Record Bun version" step
 # below writes the exact resolved version to the job summary, includes it in
 # the bun cache key, and FAILS if the resolved build leaves the recorded
-# minor line (1.4.x — see tooling/scripts/VERSIONS.md). Bumping the line is
+# minor line (1.5.x — see tooling/scripts/VERSIONS.md). Bumping the line is
 # an intentional, reviewed change to both files in the same PR.
 #
 # Platform constraint: a local composite action cannot load before the repo is on disk,
@@ -21,7 +21,7 @@ description: "Install Node 24 + Bun canary (pin-recorded), restore the bun cache
 
 inputs:
   bun-version:
-    description: "Bun dist-tag or exact version to install. Default stays on the canary dist-tag; the resolved build is recorded and gated to the 1.4.x line below."
+    description: "Bun dist-tag or exact version to install. Default stays on the canary dist-tag; the resolved build is recorded and gated to the 1.5.x line below."
     required: false
     default: "canary"
 
@@ -52,14 +52,14 @@ runs:
           echo "bun ${version} (setup input: ${{ inputs.bun-version }})"
           echo '```'
         } >> "${GITHUB_STEP_SUMMARY}"
-        # Recorded minor line: 1.4.x (tooling/scripts/VERSIONS.md). The
+        # Recorded minor line: 1.5.x (tooling/scripts/VERSIONS.md). The
         # canary dist-tag floats, so a new minor must fail here and be
         # bumped deliberately (setup action + VERSIONS.md in one PR)
         # instead of silently changing every CI toolchain.
         case "${version}" in
-          1.4.*) echo "Bun ${version} is on the recorded 1.4.x pin line." ;;
+          1.5.*) echo "Bun ${version} is on the recorded 1.5.x pin line." ;;
           *)
-            echo "::error::Resolved Bun ${version} left the recorded 1.4.x pin line. Update .github/actions/setup/action.yml and tooling/scripts/VERSIONS.md in the same PR to bump the pin deliberately."
+            echo "::error::Resolved Bun ${version} left the recorded 1.5.x pin line. Update .github/actions/setup/action.yml and tooling/scripts/VERSIONS.md in the same PR to bump the pin deliberately."
             exit 1
             ;;
         esac

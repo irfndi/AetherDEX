@@ -11,13 +11,7 @@ export const POSITION_STATUSES = ["below", "inside", "above"] as const
 export type PositionStatus = (typeof POSITION_STATUSES)[number]
 
 export type PlaygroundField =
-  | "amountUsdOrToken"
-  | "currentPrice"
-  | "lowerPrice"
-  | "upperPrice"
-  | "amount0"
-  | "amount1"
-  | "feePercent"
+  "amountUsdOrToken" | "currentPrice" | "lowerPrice" | "upperPrice" | "amount0" | "amount1" | "feePercent"
 export type PlaygroundErrors = Partial<Record<PlaygroundField, string>>
 
 export type PlaygroundRangeInput = {
