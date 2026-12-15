@@ -607,3 +607,103 @@ export async function cancelTpSlOrder(deps: {
   // divergence instead of presenting it as a full cancellation.
   await deps.deleteOrder(deps.dbOrderId)
 }
+
+// ─── Auto-recenter policies ─────────────────────────────────────────────────
+// Mirrors apps/api/src/services/auto-recenter.service.ts bounds exactly; the
+// API re-validates everything server-side, this is only for instant feedback.
+// Execution honesty: an active policy is checked by the keeper cron → queue
+// path, which queues an auto_recenter_rebalances row; nothing submits a
+// rebalance transaction today (see AutoRecenterPanel copy).
+
+export const AUTO_RECENTER_MIN_DRIFT_BPS = 1
+export const AUTO_RECENTER_MAX_DRIFT_BPS = 10_000
+export const AUTO_RECENTER_DEFAULT_MIN_DRIFT_BPS = 500
+export const AUTO_RECENTER_MIN_COOLDOWN_SECONDS = 60
+export const AUTO_RECENTER_MAX_COOLDOWN_SECONDS = 86_400
+export const AUTO_RECENTER_DEFAULT_COOLDOWN_SECONDS = 3600
+
+export interface AutoRecenterPolicy {
+  readonly id: number
+  readonly userAddress: string
+  /** liquidity_positions row id as text (the keeper cron join key). */
+  readonly positionId: string
+  readonly poolId: string
+  readonly policyType: string
+  readonly isActive: boolean
+  readonly lastRebalanceAt: number | null
+  readonly rebalanceCount: number
+  readonly minDriftBps: number
+  readonly cooldownSeconds: number
+  readonly createdAt: number
+  readonly chainId: number
+}
+
+export interface AutoRecenterFormValues {
+  readonly minDriftBps: string
+  readonly cooldownSeconds: string
+}
+
+export type AutoRecenterFormField = "minDriftBps" | "cooldownSeconds"
+export type AutoRecenterFormErrors = Partial<Record<AutoRecenterFormField, string>>
+
+export function validateAutoRecenterForm(values: AutoRecenterFormValues): {
+  valid: boolean
+  errors: AutoRecenterFormErrors
+} {
+  const errors: AutoRecenterFormErrors = {}
+  if (parseBoundedInteger(values.minDriftBps, AUTO_RECENTER_MIN_DRIFT_BPS, AUTO_RECENTER_MAX_DRIFT_BPS) === null) {
+    errors.minDriftBps = `Drift threshold must be a whole number of bps from ${AUTO_RECENTER_MIN_DRIFT_BPS} to ${AUTO_RECENTER_MAX_DRIFT_BPS}.`
+  }
+  if (
+    parseBoundedInteger(
+      values.cooldownSeconds,
+      AUTO_RECENTER_MIN_COOLDOWN_SECONDS,
+      AUTO_RECENTER_MAX_COOLDOWN_SECONDS,
+    ) === null
+  ) {
+    errors.cooldownSeconds = `Cooldown must be a whole number of seconds from ${AUTO_RECENTER_MIN_COOLDOWN_SECONDS} to ${AUTO_RECENTER_MAX_COOLDOWN_SECONDS}.`
+  }
+  return { valid: Object.keys(errors).length === 0, errors }
+}
+
+export function isAutoRecenterPolicy(value: unknown): value is AutoRecenterPolicy {
+  if (typeof value !== "object" || value === null) return false
+  const policy = value as Record<string, unknown>
+  return (
+    typeof policy.id === "number" &&
+    Number.isSafeInteger(policy.id) &&
+    typeof policy.userAddress === "string" &&
+    typeof policy.positionId === "string" &&
+    typeof policy.poolId === "string" &&
+    typeof policy.policyType === "string" &&
+    typeof policy.isActive === "boolean" &&
+    (typeof policy.lastRebalanceAt === "number" || policy.lastRebalanceAt === null) &&
+    typeof policy.rebalanceCount === "number" &&
+    typeof policy.minDriftBps === "number" &&
+    typeof policy.cooldownSeconds === "number" &&
+    typeof policy.createdAt === "number" &&
+    typeof policy.chainId === "number"
+  )
+}
+
+/** Minimal indexed-position shape the auto-recenter panel needs to attach a policy. */
+export interface IndexedPositionForPolicy {
+  readonly id: number
+  readonly poolId: string
+  readonly tickLower: number
+  readonly tickUpper: number
+  readonly liquidity: string
+}
+
+export function isIndexedPositionForPolicy(value: unknown): value is IndexedPositionForPolicy {
+  if (typeof value !== "object" || value === null) return false
+  const position = value as Record<string, unknown>
+  return (
+    typeof position.id === "number" &&
+    Number.isSafeInteger(position.id) &&
+    typeof position.poolId === "string" &&
+    typeof position.tickLower === "number" &&
+    typeof position.tickUpper === "number" &&
+    typeof position.liquidity === "string"
+  )
+}

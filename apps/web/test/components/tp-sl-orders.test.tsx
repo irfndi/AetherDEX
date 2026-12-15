@@ -1,6 +1,5 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
-import { AutoRecenterUnavailableCard } from "../../src/components/tpsl/AutoRecenterUnavailable"
 import { TpSlOrdersList } from "../../src/components/tpsl/TpSlOrdersList"
 import type { TpSlOrder } from "../../src/lib/tp-sl"
 
@@ -131,13 +130,5 @@ function renderListProps(overrides: Partial<Parameters<typeof TpSlOrdersList>[0]
   }
 }
 
-describe("AutoRecenterUnavailableCard", () => {
-  it("explains the missing policy API and never presents an enabled fake toggle (recenter executes nothing)", () => {
-    render(<AutoRecenterUnavailableCard />)
-    expect(screen.getByText(/Auto-recenter is unavailable/)).toBeDefined()
-    expect(screen.getAllByText(/no policy API/i).length).toBeGreaterThan(0)
-    const toggle = screen.getByRole("switch") as HTMLInputElement
-    expect(toggle.disabled).toBe(true)
-    expect(toggle.checked).toBe(false)
-  })
-})
+// Auto-recenter moved from AutoRecenterUnavailableCard to AutoRecenterPanel
+// once the /tp-sl/policies API landed; coverage lives in auto-recenter-panel.test.tsx.

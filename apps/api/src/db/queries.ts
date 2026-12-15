@@ -603,3 +603,169 @@ export const getPositionProfitabilityInputs = (chainId: number, protocol: "v3" |
     }
     return inputs
   })
+
+/* ============ POSITION POLICIES (auto-recenter, 0005) ============ */
+
+/**
+ * One `position_policies` row (policy_type 'auto_recenter'). `positionId` is
+ * the liquidity_positions row id as text — the cron keeper joins on
+ * `CAST(lp.id AS TEXT) = pp.position_id` (workers/cron-handler.ts), so token
+ * ids must never be substituted here.
+ */
+export interface PositionPolicy {
+  readonly id: number
+  readonly userAddress: string
+  readonly positionId: string
+  readonly poolId: string
+  readonly policyType: string
+  readonly isActive: boolean
+  readonly lastRebalanceAt: number | null
+  readonly rebalanceCount: number
+  readonly minDriftBps: number
+  readonly cooldownSeconds: number
+  readonly createdAt: number
+  readonly chainId: number
+}
+
+const POSITION_POLICY_COLUMNS =
+  "id, user_address, position_id, pool_id, policy_type, is_active, last_rebalance_at, rebalance_count, min_drift_bps, cooldown_seconds, created_at, chain_id"
+
+function rowToPositionPolicy(row: Record<string, unknown>): PositionPolicy {
+  return {
+    id: row.id as number,
+    userAddress: row.user_address as string,
+    positionId: row.position_id as string,
+    poolId: row.pool_id as string,
+    policyType: row.policy_type as string,
+    isActive: Boolean(row.is_active),
+    lastRebalanceAt: (row.last_rebalance_at as number | null) ?? null,
+    rebalanceCount: (row.rebalance_count as number) ?? 0,
+    minDriftBps: (row.min_drift_bps as number) ?? 500,
+    cooldownSeconds: (row.cooldown_seconds as number) ?? 3600,
+    createdAt: row.created_at as number,
+    chainId: (row.chain_id as number) ?? 11155111,
+  }
+}
+
+/**
+ * The owned, active, chain-qualified position record a policy may attach to.
+ * Ownership is case-insensitive on the address (SIWE sessions are checksummed,
+ * indexed rows may not be); a missing row, another owner's row, an inactive
+ * row, and a row on another chain are indistinguishable (null) so the API
+ * never oracles which positions exist.
+ */
+export const getOwnedActivePosition = (chainId: number, positionRowId: number, userAddress: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    const rows = yield* sql`
+      SELECT id, pool_id FROM liquidity_positions
+      WHERE chain_id = ${chainId} AND id = ${positionRowId}
+        AND LOWER(user_address) = LOWER(${userAddress}) AND is_active = 1
+      LIMIT 1
+    `
+    if (rows.length === 0) return null
+    const row = rows[0] as Record<string, unknown>
+    return { id: row.id as number, poolId: row.pool_id as string }
+  })
+
+/** Owner-scoped policy lookup; another user's row reads as missing (null). */
+export const getOwnedPositionPolicy = (chainId: number, policyId: number, userAddress: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    const rows = yield* sql`
+      SELECT ${sql.unsafe(POSITION_POLICY_COLUMNS)} FROM position_policies
+      WHERE chain_id = ${chainId} AND id = ${policyId} AND LOWER(user_address) = LOWER(${userAddress})
+      LIMIT 1
+    `
+    return rows.length === 0 ? null : rowToPositionPolicy(rows[0] as Record<string, unknown>)
+  })
+
+export const listPositionPoliciesByUser = (chainId: number, userAddress: string, positionId?: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    const rows =
+      positionId === undefined
+        ? yield* sql`
+            SELECT ${sql.unsafe(POSITION_POLICY_COLUMNS)} FROM position_policies
+            WHERE chain_id = ${chainId} AND LOWER(user_address) = LOWER(${userAddress})
+              AND policy_type = 'auto_recenter'
+            ORDER BY created_at DESC
+            LIMIT 100
+          `
+        : yield* sql`
+            SELECT ${sql.unsafe(POSITION_POLICY_COLUMNS)} FROM position_policies
+            WHERE chain_id = ${chainId} AND LOWER(user_address) = LOWER(${userAddress})
+              AND policy_type = 'auto_recenter' AND position_id = ${positionId}
+            ORDER BY created_at DESC
+            LIMIT 100
+          `
+    return rows.map((r) => rowToPositionPolicy(r as Record<string, unknown>))
+  })
+
+/** Any existing auto-recenter policy for the position (active or not) — one policy per position. */
+export const getPositionPolicyByPosition = (chainId: number, positionId: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    const rows = yield* sql`
+      SELECT ${sql.unsafe(POSITION_POLICY_COLUMNS)} FROM position_policies
+      WHERE chain_id = ${chainId} AND position_id = ${positionId} AND policy_type = 'auto_recenter'
+      LIMIT 1
+    `
+    return rows.length === 0 ? null : rowToPositionPolicy(rows[0] as Record<string, unknown>)
+  })
+
+export const insertPositionPolicy = (input: {
+  readonly chainId: number
+  readonly userAddress: string
+  readonly positionId: string
+  readonly poolId: string
+  readonly minDriftBps: number
+  readonly cooldownSeconds: number
+}) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    const rows = yield* sql`
+      INSERT INTO position_policies
+        (user_address, position_id, pool_id, policy_type, is_active, last_rebalance_at,
+         rebalance_count, min_drift_bps, cooldown_seconds, created_at, chain_id)
+      VALUES (${input.userAddress}, ${input.positionId}, ${input.poolId}, 'auto_recenter', 1, NULL,
+              0, ${input.minDriftBps}, ${input.cooldownSeconds}, ${Date.now()}, ${input.chainId})
+      RETURNING ${sql.unsafe(POSITION_POLICY_COLUMNS)}
+    `
+    return rows.length === 0 ? null : rowToPositionPolicy(rows[0] as Record<string, unknown>)
+  })
+
+/**
+ * Set drift/cooldown/active in one owner+chain-scoped UPDATE. Callers pass the
+ * fully merged values (read-then-write in the service) so partial patches
+ * never zero an untouched field.
+ */
+export const updatePositionPolicyValues = (
+  chainId: number,
+  policyId: number,
+  userAddress: string,
+  values: { readonly minDriftBps: number; readonly cooldownSeconds: number; readonly isActive: boolean },
+) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    const rows = yield* sql`
+      UPDATE position_policies
+      SET min_drift_bps = ${values.minDriftBps}, cooldown_seconds = ${values.cooldownSeconds},
+          is_active = ${values.isActive ? 1 : 0}
+      WHERE chain_id = ${chainId} AND id = ${policyId} AND LOWER(user_address) = LOWER(${userAddress})
+      RETURNING ${sql.unsafe(POSITION_POLICY_COLUMNS)}
+    `
+    return rows.length === 0 ? null : rowToPositionPolicy(rows[0] as Record<string, unknown>)
+  })
+
+/** Hard-delete one owned policy. Returns whether a row matched (RETURNING, not `changes` — the sql-d1 driver does not surface it). */
+export const deletePositionPolicy = (chainId: number, policyId: number, userAddress: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    const rows = yield* sql`
+      DELETE FROM position_policies
+      WHERE chain_id = ${chainId} AND id = ${policyId} AND LOWER(user_address) = LOWER(${userAddress})
+      RETURNING id
+    `
+    return rows.length > 0
+  })
