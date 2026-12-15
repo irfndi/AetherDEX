@@ -1,0 +1,37 @@
+# Echidna campaign config for AetherDEXEchidnaHarness.
+#
+# CI (.github/workflows/ci.yml, echidna job) runs, from packages/contracts/:
+#   echidna . --config test/echidna/echidna.yaml --corpus-dir /tmp/echidna-corpus
+# (plus a required --contract selection; see README.md in this directory).
+#
+# Keys below are limited to options supported by the CI-pinned Echidna v2.3.2 —
+# verified against that binary; newer/older keys are deliberately avoided.
+
+# Property mode: functions prefixed `echidna_` returning bool are the invariants.
+testMode: property
+# Fixed seed so CI campaigns are reproducible (same seed => same generated
+# transaction sequences up to multi-worker scheduling/coverage effects).
+seed: 20261215
+# Total transactions per campaign. Default Echidna budget; the 120-minute CI
+# job timeout is far above the observed runtime at this limit.
+testLimit: 50000
+# Sequence length: state depth explored per generated sequence. 60 keeps the
+# hook ghost model's worst cases inside the proven no-wraparound bounds below.
+seqLen: 60
+# Echidna's own defaults, spelled out because the harness invariants rely on
+# them: per-transaction time delay <= 604800s (1 week) and
+# initialTimestamp = 1524785992 give, over a 60-tx sequence, at most ~3.6e7
+# seconds elapsed and |tickCumulative| <= 60 * 604800 * 200_000 ~= 7.3e12,
+# far inside int56 range (+-3.6e16) with no uint32 timestamp wraparound.
+maxTimeDelay: 604800
+maxBlockDelay: 60480
+# Plain-text reporting for CI logs (also Echidna's behaviour on a non-TTY).
+format: text
+# Slither on "." fails on this monorepo layout and Echidna only warns; the
+# contracts job already gates Slither properly, so skip the duplicate here.
+disableSlither: true
+# Crytic-compile (invoked by Echidna on ".") skips test/ by default in Foundry
+# projects, which would exclude this harness entirely. Compile-all makes the
+# harness part of the "." compilation.
+cryticArgs:
+  - "--foundry-compile-all"
