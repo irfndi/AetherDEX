@@ -90,6 +90,16 @@ describe("formatProtocolFeeAmount", () => {
     expect(formatProtocolFeeAmount(2_500_000n, 6)).toBe("2.5")
   })
 
+  it("never strips significant trailing zeros from integer amounts", () => {
+    // Regression: the trim regex ate integer zeros ("10" → "1", "100" → "1"),
+    // showing a 10x-understated fee/net on the liquidity form.
+    expect(formatProtocolFeeAmount(10n ** 19n, 18)).toBe("10")
+    expect(formatProtocolFeeAmount(100n * 10n ** 18n, 18)).toBe("100")
+    expect(formatProtocolFeeAmount(123n * 10n ** 18n, 18)).toBe("123")
+    expect(formatProtocolFeeAmount(10_000_000n, 6)).toBe("10")
+    expect(formatProtocolFeeAmount(9_990_000n, 6)).toBe("9.99")
+  })
+
   it("keeps sub-unit dust intact and renders zero fees as 0", () => {
     expect(formatProtocolFeeAmount(1n, 18)).toBe("0.000000000000000001")
     expect(formatProtocolFeeAmount(0n, 18)).toBe("0")

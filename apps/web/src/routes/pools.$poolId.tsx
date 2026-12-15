@@ -114,7 +114,7 @@ function PoolDetailPage() {
         {token0 ? <TokenChip token={token0} /> : null}
         <span className="text-2xl text-base-content/40">/</span>
         {token1 ? <TokenChip token={token1} /> : null}
-        <span className="badge badge-ghost ml-2">{(pool.fee / 10_000).toFixed(2)}% fee</span>
+        <span className="badge badge-ghost ml-2">{(pool.fee / 10_000).toFixed(2)}% pool fee (to LPs)</span>
       </div>
 
       <div className="stats stats-horizontal mb-6 bg-transparent">
