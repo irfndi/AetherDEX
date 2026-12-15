@@ -28,11 +28,11 @@ single-call fuzz tests cannot.
 
 Out of scope, deliberately:
 
-- **AetherV3ZapExecutor fee.** On `main` the v3 zap charges no protocol fee, and
-  fee-charging for that path is in-flight work — asserting either behaviour here
-  would bake in an assumption about unmerged code. The zap-fee invariant is
-  anchored on merged code instead: `AetherRouter.addLiquiditySingleSided`
-  (see `actRouterSingleSided`, including the must-revert `(net, gross]` band).
+- **AetherV3ZapExecutor fee.** Now charges the same 0.1% entry fee (PR #365, shared
+  `ProtocolFee`); its exact/fuzz coverage lives in
+  `test/unit/AetherV3ZapExecutorFee.t.sol`. This harness anchors the fee invariant on
+  `AetherRouter.addLiquiditySingleSided` (see `actRouterSingleSided`, including the
+  must-revert `(net, gross]` band) to keep the campaign focused.
 - **1024-slot ring overflow / wraparound.** A 60-transaction campaign cannot
   fill the ring; the Foundry invariant handler owns overflow behaviour. Echidna
   bounds below keep its campaigns provably inside int56/uint32 range.
@@ -103,32 +103,17 @@ echidna_routerFeeExact: passing
 echidna_routerHoldsNothing: passing
 ```
 
-## CI activation — one required line outside this directory
+## CI activation
 
-`.github/workflows/ci.yml` (echidna job) detects this directory
-(`echidna.yaml` + a `.sol` harness) and runs:
+The `echidna` job in `.github/workflows/ci.yml` installs the pinned Echidna v2.3.2 binary plus
+`crytic-compile==0.4.2` and runs the harness explicitly:
 
 ```
-echidna . --config test/echidna/echidna.yaml --corpus-dir /tmp/echidna-corpus
+echidna . --config test/echidna/echidna.yaml --contract AetherDEXEchidnaHarness --corpus-dir /tmp/echidna-corpus
 ```
 
-As verified against the CI-pinned Echidna v2.3.2 binary, that exact command
-cannot select this harness: Echidna 2.3.2 has no yaml key for contract
-selection (an unknown `contract:` key is reported as `Warning: unused option:
-contract`), so with target `.` it analyzes the *first* contract in the crytic
-export — a lib contract with no bytecode (`No bytecode found for contract
-".../Ownable.sol:Ownable"`) — regardless of `cryticArgs`. The job also relies
-on a `crytic-compile` executable that its install step does not install.
-
-Landing this harness therefore needs the parent/integration change in
-`ci.yml` (out of scope for the harness PR itself):
-
-1. Add `--contract AetherDEXEchidnaHarness` to the Run Echidna step.
-2. Ensure `crytic-compile` is installed in that job (e.g.
-   `pip3 install crytic-compile` alongside the existing solc-select install),
-   unless the runner image is verified to provide it.
-
-With `--contract` added, the verified local invocation above is byte-for-byte
-the CI command plus the corpus dir and limits already in `echidna.yaml`.
-Until then the job fails loudly (wrong-contract/no-bytecode) rather than
-silently skipping — which is the intended fail-closed behaviour of the gate.
+`--contract AetherDEXEchidnaHarness` is required: Echidna 2.3.2 has no yaml key for contract
+selection (an unknown `contract:` key is reported as `Warning: unused option: contract`), so with
+target `.` it would analyze the first crytic-exported contract (a lib contract with no bytecode)
+regardless of `cryticArgs`. `crytic-compile` is a runtime dependency of Echidna and is installed in
+the same step.
