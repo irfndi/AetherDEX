@@ -15,12 +15,7 @@ import {
   type TickLiquidityReader,
   validateLiquidityForm,
 } from "../../lib/liquidity"
-import {
-  computeProtocolFee,
-  computeProtocolFeeDisplay,
-  formatProtocolFeeAmount,
-  PROTOCOL_FEE_PERCENT_LABEL,
-} from "../../lib/protocol-fee"
+import { deriveDepositFeeEstimate, PROTOCOL_FEE_PERCENT_LABEL } from "../../lib/protocol-fee"
 import { buildV4SingleSidedCall, findV4SwapAmount } from "../../lib/v4-liquidity"
 import { RangeSelector } from "../RangeSelector"
 import { Button } from "../ui/Button"
@@ -185,10 +180,9 @@ export function LiquidityForm({ pool, token0, token1 }: LiquidityFormProps) {
   const selectedDecimals = selectedToken?.decimals ?? null
   // Fee estimate does bigint parseUnits work; only recompute when its inputs change.
   const depositFee = useMemo(
-    () => deriveDepositFeeEstimate(values.amount, selectedDecimals, values.protocol),
-    [values.amount, selectedDecimals, values.protocol],
+    () => deriveDepositFeeEstimate(values.amount, selectedDecimals),
+    [values.amount, selectedDecimals],
   )
-  const isV3Path = values.protocol === "v3"
   const feeSymbolSuffix = selectedToken ? ` ${selectedToken.symbol}` : ""
 
   // Stable identity so the memoized RangeSelector doesn't re-render (and
@@ -463,37 +457,22 @@ export function LiquidityForm({ pool, token0, token1 }: LiquidityFormProps) {
             </div>
             <div className="my-3 border-t border-base-300" aria-hidden="true" />
             <div className="flex justify-between gap-3">
-              <span>{isV3Path ? "Protocol fee (v3 path)" : `Protocol fee (${PROTOCOL_FEE_PERCENT_LABEL})`}</span>
+              <span>{`Protocol fee (${PROTOCOL_FEE_PERCENT_LABEL})`}</span>
               <span className="font-mono text-base-content">
-                {isV3Path
-                  ? "0 — no entry fee taken"
-                  : depositFee
-                    ? `${depositFee.fee}${feeSymbolSuffix}`
-                    : `${PROTOCOL_FEE_PERCENT_LABEL} of deposit`}
+                {depositFee ? `${depositFee.fee}${feeSymbolSuffix}` : `${PROTOCOL_FEE_PERCENT_LABEL} of deposit`}
               </span>
             </div>
             <div className="mt-2 flex justify-between gap-3">
-              <span>{isV3Path ? "Deposit (full amount)" : "Deposit after fee (estimated)"}</span>
+              <span>Deposit after fee (estimated)</span>
               <span className="font-mono text-base-content">
-                {depositFee
-                  ? `${depositFee.net}${feeSymbolSuffix}`
-                  : isV3Path
-                    ? "Full amount"
-                    : "Sized from your input"}
+                {depositFee ? `${depositFee.net}${feeSymbolSuffix}` : "Sized from your input"}
               </span>
             </div>
-            {isV3Path ? (
-              <p className="mt-3">
-                The v3 path takes no protocol entry fee — the full deposit funds the position. The{" "}
-                {PROTOCOL_FEE_PERCENT_LABEL} entry fee applies only to deposits through the v4 router. Pool LP swap fees
-                are separate and accrue to LPs.
-              </p>
-            ) : (
-              <p className="mt-3">
-                The immutable {PROTOCOL_FEE_PERCENT_LABEL} entry fee is taken from the deposit before the position is
-                minted and sent to the treasury. Pool LP swap fees still accrue to LPs.
-              </p>
-            )}
+            <p className="mt-3">
+              The immutable {PROTOCOL_FEE_PERCENT_LABEL} entry fee is taken from the deposit before the position is
+              minted — the same fee on the v4 router and the v3 zap — and sent to the treasury. Pool LP swap fees still
+              accrue to LPs.
+            </p>
           </div>
 
           {isWrongChain ? (
@@ -563,52 +542,6 @@ export function LiquidityForm({ pool, token0, token1 }: LiquidityFormProps) {
 function parseTick(value: string, fallback: number): number {
   const parsed = Number(value)
   return Number.isSafeInteger(parsed) ? parsed : fallback
-}
-
-interface DepositFeeEstimate {
-  readonly fee: string
-  readonly net: string
-}
-
-/**
- * Protocol entry fee estimate for the entered amount. Mirrors AetherRouter:
- * the fee is split from the GROSS input (calldata keeps the gross amount);
- * the NET remainder is what actually gets deposited. Bigint-exact when
- * decimals are known, decimal display estimate otherwise (mid-keystroke).
- * The v3 path takes no entry fee (AetherV3ZapExecutor charges none), so its
- * estimate is a zero fee over the full amount — promising the v4 treasury
- * fee there would misstate both the charge and the deposit size.
- */
-function deriveDepositFeeEstimate(
-  amount: string,
-  decimals: number | null,
-  protocol: LiquidityProtocol,
-): DepositFeeEstimate | null {
-  const numeric = Number(amount)
-  if (!Number.isFinite(numeric) || numeric <= 0) return null
-  if (protocol === "v3") {
-    if (decimals !== null) {
-      try {
-        return { fee: "0", net: formatProtocolFeeAmount(parseUnits(amount.trim(), decimals), decimals) }
-      } catch {
-        // Partial input like "12." — fall through to the display value.
-      }
-    }
-    return { fee: "0", net: String(numeric) }
-  }
-  if (decimals !== null) {
-    try {
-      const { fee, amountAfterFee } = computeProtocolFee(parseUnits(amount.trim(), decimals))
-      return {
-        fee: formatProtocolFeeAmount(fee, decimals),
-        net: formatProtocolFeeAmount(amountAfterFee, decimals),
-      }
-    } catch {
-      // Partial input like "12." fails base-unit parsing; fall through to display math.
-    }
-  }
-  const display = computeProtocolFeeDisplay(numeric)
-  return { fee: String(display.fee), net: String(display.amountAfterFee) }
 }
 
 function parseSwapQuote(value: unknown): { readonly amountOut: string; readonly minAmountOut: string } {

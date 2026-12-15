@@ -4,6 +4,7 @@ import {
   computeProtocolFee,
   computeProtocolFeeDisplay,
   DEPOSIT_ESTIMATE_MODES,
+  deriveDepositFeeEstimate,
   fetchDepositEstimate,
   formatProtocolFeeAmount,
   formatProtocolFeeUsd,
@@ -25,12 +26,12 @@ const respondJson = (body: unknown, status = 200) =>
     )
 
 describe("protocol fee constants", () => {
-  it("match the immutable AetherRouter entry fee (10 bps = 0.1%)", () => {
+  it("match the immutable shared-library entry fee (10 bps = 0.1%, v4 router + v3 zap)", () => {
     expect(PROTOCOL_FEE_BPS).toBe(10)
     expect(PROTOCOL_FEE_PERCENT).toBe(0.1)
     expect(PROTOCOL_FEE_PERCENT_LABEL).toBe("0.1%")
     expect(PROTOCOL_FEE_CHARGED_ON).toBe("liquidity_deposits")
-    expect(DEPOSIT_ESTIMATE_MODES).toEqual(["add_liquidity", "add_liquidity_single_sided"])
+    expect(DEPOSIT_ESTIMATE_MODES).toEqual(["add_liquidity", "add_liquidity_single_sided", "v3_zap_single_sided"])
   })
 })
 
@@ -122,6 +123,37 @@ describe("formatProtocolFeeUsd", () => {
   })
 })
 
+describe("deriveDepositFeeEstimate (both deposit paths charge the same 10 bps)", () => {
+  it("splits a gross deposit into floored fee + net", () => {
+    expect(deriveDepositFeeEstimate("10000", 6)).toEqual({ fee: "10", net: "9990" })
+    expect(deriveDepositFeeEstimate("1", 18)).toEqual({ fee: "0.001", net: "0.999" })
+  })
+
+  it("floors sub-bps dust to a zero fee (999 base units) and charges 1 at the boundary (1000)", () => {
+    // The zero here is the shared ProtocolFee floor — not a fee-free path:
+    // at/above 1000 base units the same estimate charges like the v3 zap does.
+    expect(deriveDepositFeeEstimate("0.000000000000000999", 18)).toEqual({
+      fee: "0",
+      net: "0.000000000000000999",
+    })
+    expect(deriveDepositFeeEstimate("0.000000000000001", 18)).toEqual({
+      fee: "0.000000000000000001",
+      net: "0.000000000000000999",
+    })
+  })
+
+  it("falls back to the display estimate without decimals (mid-keystroke)", () => {
+    expect(deriveDepositFeeEstimate("12.5", null)).toEqual({ fee: "0.0125", net: "12.4875" })
+  })
+
+  it("returns null for empty, non-positive and non-finite input", () => {
+    expect(deriveDepositFeeEstimate("", 18)).toBeNull()
+    expect(deriveDepositFeeEstimate("0", 18)).toBeNull()
+    expect(deriveDepositFeeEstimate("-5", 18)).toBeNull()
+    expect(deriveDepositFeeEstimate("abc", 18)).toBeNull()
+  })
+})
+
 describe("fetchDepositEstimate", () => {
   const token = "0x1111111111111111111111111111111111111111"
 
@@ -158,6 +190,36 @@ describe("fetchDepositEstimate", () => {
         }),
       }),
     )
+    expect(result).toEqual(payload)
+  })
+
+  it("round-trips the v3 zap mode with the same charged fee lines", async () => {
+    const payload = {
+      mode: "v3_zap_single_sided",
+      protocolFee: {
+        protocolFeeBps: 10,
+        protocolFeePercent: 0.1,
+        protocolFeePercentLabel: "0.1%",
+        chargedOn: "liquidity_deposits",
+        chargedHere: true,
+        amounts: [
+          {
+            token,
+            grossAmount: "1000000000000000000",
+            protocolFeeAmount: "1000000000000000",
+            amountAfterProtocolFee: "999000000000000000",
+          },
+        ],
+      },
+    }
+    respondJson(payload)
+
+    const result = await fetchDepositEstimate("v3_zap_single_sided", [{ token, grossAmount: 10n ** 18n }])
+
+    expect(JSON.parse(vi.mocked(globalThis.fetch).mock.calls[0]?.[1]?.body as string)).toEqual({
+      mode: "v3_zap_single_sided",
+      amounts: [{ token, grossAmount: "1000000000000000000" }],
+    })
     expect(result).toEqual(payload)
   })
 
