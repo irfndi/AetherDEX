@@ -111,7 +111,12 @@ const seedOrder = async (
 
 const primePrices = async (poolId: string): Promise<void> => {
   await env.CACHE.put(`poolSpot:${poolId}`, JSON.stringify({ price: PRICES.spot }), { expirationTtl: 300 })
-  await env.CACHE.put(`twap:${poolId}:300`, JSON.stringify({ price: PRICES.twap }), { expirationTtl: 300 })
+  // Chain-qualified TWAP key with a fresh write time (#323 staleness guard):
+  // entries without `updatedAt`, or older than the averaging window, are
+  // refused by the evaluator.
+  await env.CACHE.put(`twap:11155111:${poolId}:300`, JSON.stringify({ price: PRICES.twap, updatedAt: Date.now() }), {
+    expirationTtl: 300,
+  })
 }
 
 const readOrder = async (orderId: number) =>
@@ -253,6 +258,91 @@ describe("processQueueBatch (tp-sl-evaluate)", () => {
 
     expect(factory).not.toHaveBeenCalled()
     const order = await readOrder(6)
+    expect(order).toEqual({ status: "pending", execution_tx_hash: null })
+    expect(ack).toHaveBeenCalledTimes(1)
+  })
+
+  it("refuses trigger evaluation on a stale TWAP cache entry (#323)", async () => {
+    const poolId = poolIdFor(8)
+    await seedOrder(8, poolId)
+    await env.CACHE.put(`poolSpot:${poolId}`, JSON.stringify({ price: PRICES.spot }), { expirationTtl: 300 })
+    // Written 301s ago against a 300s window: outside the averaging window.
+    await env.CACHE.put(
+      `twap:11155111:${poolId}:300`,
+      JSON.stringify({ price: PRICES.twap, updatedAt: Date.now() - 301_000 }),
+      { expirationTtl: 300 },
+    )
+
+    const factory = vi.fn<KeeperSignerFactory>(() => {
+      throw new Error("signer must not be created on stale TWAP")
+    })
+    const { batch, ack, retry } = makeBatch(makeMessage({ orderId: 8, poolId }))
+
+    await processQueueBatch(batch, makeQueueEnv(), undefined, factory)
+
+    expect(factory).not.toHaveBeenCalled()
+    const order = await readOrder(8)
+    expect(order).toEqual({ status: "pending", execution_tx_hash: null })
+    expect(ack).toHaveBeenCalledTimes(1)
+    expect(retry).not.toHaveBeenCalled()
+  })
+
+  it("refuses trigger evaluation when the TWAP cache entry has no updatedAt (#323)", async () => {
+    const poolId = poolIdFor(9)
+    await seedOrder(9, poolId)
+    await env.CACHE.put(`poolSpot:${poolId}`, JSON.stringify({ price: PRICES.spot }), { expirationTtl: 300 })
+    // Legacy entry shape: price only, no write timestamp to prove freshness.
+    await env.CACHE.put(`twap:11155111:${poolId}:300`, JSON.stringify({ price: PRICES.twap }), { expirationTtl: 300 })
+
+    const factory = vi.fn<KeeperSignerFactory>(() => {
+      throw new Error("signer must not be created without TWAP freshness proof")
+    })
+    const { batch, ack } = makeBatch(makeMessage({ orderId: 9, poolId }))
+
+    await processQueueBatch(batch, makeQueueEnv(), undefined, factory)
+
+    expect(factory).not.toHaveBeenCalled()
+    const order = await readOrder(9)
+    expect(order).toEqual({ status: "pending", execution_tx_hash: null })
+    expect(ack).toHaveBeenCalledTimes(1)
+  })
+
+  it("does not read a TWAP cached under a different chain id (#323)", async () => {
+    const poolId = poolIdFor(10)
+    await seedOrder(10, poolId)
+    await env.CACHE.put(`poolSpot:${poolId}`, JSON.stringify({ price: PRICES.spot }), { expirationTtl: 300 })
+    // Fresh entry, but for chain 1 — pool ids collide across chains.
+    await env.CACHE.put(`twap:1:${poolId}:300`, JSON.stringify({ price: PRICES.twap, updatedAt: Date.now() }), {
+      expirationTtl: 300,
+    })
+
+    const factory = vi.fn<KeeperSignerFactory>(() => {
+      throw new Error("signer must not be created on another chain's TWAP")
+    })
+    const { batch, ack } = makeBatch(makeMessage({ orderId: 10, poolId }))
+
+    await processQueueBatch(batch, makeQueueEnv(), undefined, factory)
+
+    expect(factory).not.toHaveBeenCalled()
+    const order = await readOrder(10)
+    expect(order).toEqual({ status: "pending", execution_tx_hash: null })
+    expect(ack).toHaveBeenCalledTimes(1)
+  })
+
+  it("refuses trigger evaluation on an out-of-bounds twap window (#323)", async () => {
+    const poolId = poolIdFor(11)
+    await seedOrder(11, poolId)
+    await primePrices(poolId)
+
+    const factory = vi.fn<KeeperSignerFactory>(() => {
+      throw new Error("signer must not be created on an invalid twap window")
+    })
+    const { batch, ack } = makeBatch(makeMessage({ orderId: 11, poolId, twapWindow: 7200 }))
+
+    await processQueueBatch(batch, makeQueueEnv(), undefined, factory)
+
+    expect(factory).not.toHaveBeenCalled()
+    const order = await readOrder(11)
     expect(order).toEqual({ status: "pending", execution_tx_hash: null })
     expect(ack).toHaveBeenCalledTimes(1)
   })

@@ -173,6 +173,39 @@ describe("handlePriceRefresh (via processQueueBatch)", () => {
   })
 })
 
+describe("PERF handlePriceRefresh batching", () => {
+  const stubBatchCoinGecko = (): ReturnType<typeof vi.fn> => {
+    const fetchMock = vi.fn((url: string) => {
+      const addresses = /contract_addresses=([^&]*)/.exec(url)?.[1]?.split(",") ?? []
+      const body: Record<string, { usd: number }> = {}
+      for (const address of addresses) body[address.toLowerCase()] = { usd: 1.5 }
+      return Promise.resolve(new Response(JSON.stringify(body), { status: 200 }))
+    })
+    vi.stubGlobal("fetch", fetchMock)
+    return fetchMock
+  }
+
+  it("fetches 100 tokens in <=2 upstream calls and dedupes repeats", async () => {
+    const fetchMock = stubBatchCoinGecko()
+    const tokens = Array.from({ length: 100 }, (_, i) => `0x${i.toString(16).padStart(40, "0")}`)
+    // 100 unique (the refreshTopPools cap) + 10 repeats of the first token.
+    const msg: PriceRefreshMessage = { type: "price-refresh", tokens: [...tokens, ...tokens.slice(0, 10)] }
+    const { batch, ack, retry } = makeBatch(msg)
+    const queueEnv = makeQueueEnv()
+
+    await processQueueBatch(batch, queueEnv)
+
+    // Batched at 50 addresses/request: 2 calls, not 110.
+    expect(fetchMock.mock.calls.length).toBeLessThanOrEqual(2)
+    // Every unique token stored once; duplicates never re-broadcast.
+    expect(JSON.parse((await env.CACHE.get(`price:1:${tokens[0]}`)) as string)).toMatchObject({ priceUsd: 1.5 })
+    expect(JSON.parse((await env.CACHE.get(`price:1:${tokens[99]}`)) as string)).toMatchObject({ priceUsd: 1.5 })
+    expect(queueEnv.hubFetch).toHaveBeenCalledTimes(100)
+    expect(ack).toHaveBeenCalledTimes(1)
+    expect(retry).not.toHaveBeenCalled()
+  })
+})
+
 describe("evaluateTpSlTrigger (four branch combinations)", () => {
   // X18-scaled prices: trigger at 1.0; DOWN values below it, UP values above it.
   const trigger = 1_000_000_000_000_000_000n

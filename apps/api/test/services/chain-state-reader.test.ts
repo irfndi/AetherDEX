@@ -154,4 +154,106 @@ describe("ChainStateReader", () => {
     expect(result.initializedTicks).toEqual([])
     expect(maxInFlight).toBeLessThanOrEqual(20)
   })
+
+  // ─── PERF guards: RPC-call budgets ────────────────────────────────────────
+
+  it("PERF: batch-capable client resolves the whole tick scan without per-tick probes", async () => {
+    let perTickCalls = 0
+    let batchCalls = 0
+    let batchTicks = 0
+    const client: StateViewClient = {
+      getChainId: async () => 1,
+      getBlockNumber: async () => 42n,
+      getSlot0: async () => [2n ** 96n, 0],
+      getLiquidity: async () => 1n,
+      getTickLiquidity: async () => {
+        perTickCalls++
+        return [0n, 0n]
+      },
+      getTickLiquidityBatch: async (_poolId, ticks) => {
+        batchCalls++
+        batchTicks += ticks.length
+        return ticks.map((tick) => (tick === 0 ? ([1000n, 5n] as const) : ([0n, 0n] as const)))
+      },
+    }
+    // Production scan (routes/swap.ts tickScanEachSide=64 → 129 candidates).
+    const layer = makeStateViewReaderLayer({ ...liveConfig, tickScanEachSide: 64 }, () => client)
+    const result = await Effect.runPromise(
+      Effect.gen(function* () {
+        const reader = yield* ChainStateReader
+        return yield* reader.getPoolState(key)
+      }).pipe(Effect.provide(layer)),
+    )
+
+    expect(perTickCalls).toBe(0)
+    expect(batchTicks).toBe(129)
+    expect(batchCalls).toBeGreaterThanOrEqual(1)
+    expect(result.initializedTicks).toEqual([{ tick: 0, liquidityGross: 1000n, liquidityNet: 5n }])
+  })
+
+  it("PERF: falls back to bounded per-tick probes when the batch surface fails", async () => {
+    let perTickCalls = 0
+    const client: StateViewClient = {
+      getChainId: async () => 1,
+      getBlockNumber: async () => 42n,
+      getSlot0: async () => [2n ** 96n, 0],
+      getLiquidity: async () => 1n,
+      getTickLiquidity: async (_poolId, tick) => {
+        perTickCalls++
+        return tick === 0 ? [1000n, 5n] : [0n, 0n]
+      },
+      getTickLiquidityBatch: async () => {
+        throw new Error("multicall3 not deployed")
+      },
+    }
+    const layer = makeStateViewReaderLayer({ ...liveConfig, tickScanEachSide: 1 }, () => client)
+    const result = await Effect.runPromise(
+      Effect.gen(function* () {
+        const reader = yield* ChainStateReader
+        return yield* reader.getPoolState(key)
+      }).pipe(Effect.provide(layer)),
+    )
+
+    expect(perTickCalls).toBe(3)
+    expect(result.initializedTicks).toEqual([{ tick: 0, liquidityGross: 1000n, liquidityNet: 5n }])
+  })
+
+  it("PERF: memoized chain check + same-block snapshot cache collapse repeat reads to one block fetch", async () => {
+    const counts = { chain: 0, block: 0, slot0: 0, liquidity: 0, ticks: 0 }
+    const client: StateViewClient = {
+      getChainId: async () => {
+        counts.chain++
+        return 1
+      },
+      getBlockNumber: async () => {
+        counts.block++
+        return 42n
+      },
+      getSlot0: async () => {
+        counts.slot0++
+        return [2n ** 96n, 0]
+      },
+      getLiquidity: async () => {
+        counts.liquidity++
+        return 1n
+      },
+      getTickLiquidity: async () => {
+        counts.ticks++
+        return [0n, 0n]
+      },
+    }
+    const layer = makeStateViewReaderLayer({ ...liveConfig, tickScanEachSide: 2 }, () => client)
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const reader = yield* ChainStateReader
+        yield* reader.getPoolState(key)
+        yield* reader.getPoolState(key)
+        yield* reader.getPoolState(key)
+      }).pipe(Effect.provide(layer)),
+    )
+
+    // 3 reads, same block: chain verified once, state probed once; only the
+    // per-call getBlockNumber (freshness pin) repeats.
+    expect(counts).toEqual({ chain: 1, block: 3, slot0: 1, liquidity: 1, ticks: 5 })
+  })
 })

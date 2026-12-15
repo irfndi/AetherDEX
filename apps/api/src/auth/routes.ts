@@ -1,5 +1,6 @@
 import { Effect } from "effect"
 import { Hono } from "hono"
+import { runEffect } from "../lib/effect-bridge"
 import { rateLimit } from "../middleware/rate-limit"
 import { KVCacheService } from "../services/kv"
 import { type AuthVariables, authMiddleware, requireAuth } from "./middleware"
@@ -17,7 +18,7 @@ auth.use("*", authMiddleware)
 
 // Unauthenticated + DO-spawning: throttle to bound per-IP instance growth.
 auth.post("/nonce", rateLimit(), async (c) => {
-  const result = await Effect.runPromise(issueNonce(c.env.SIWE_NONCE)).catch((err) => ({
+  const result = await runEffect(issueNonce(c.env.SIWE_NONCE)).catch((err) => ({
     error: String(err),
   }))
 
@@ -41,7 +42,7 @@ auth.post("/verify", rateLimit(), async (c) => {
 
   const kv = (c.env as { CACHE: KVNamespace }).CACHE
 
-  const result = await Effect.runPromise(
+  const result = await runEffect(
     verifyAndCreateSession(
       c.env.SIWE_NONCE,
       kv,
@@ -78,7 +79,7 @@ auth.post("/logout", requireAuth, async (c) => {
   const token = c.get("sessionToken")
   if (token) {
     const kv = (c.env as { CACHE: KVNamespace }).CACHE
-    await Effect.runPromise(deleteSession(kv, token).pipe(Effect.provide(KVCacheService.layer)))
+    await runEffect(deleteSession(kv, token).pipe(Effect.provide(KVCacheService.layer)))
   }
   return c.json({ ok: true })
 })

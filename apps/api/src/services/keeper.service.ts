@@ -12,7 +12,8 @@
  */
 
 import { Context, Effect, Layer } from "effect"
-import { SqlClient } from "effect/unstable/sql"
+import { SqlClient } from "effect/sql"
+import { resolveTwapWindowSeconds } from "./keeper-twap"
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
@@ -176,9 +177,21 @@ function evaluateAntiWhipsaw(position: PositionPolicy): Effect.Effect<PolicyEval
  */
 function evaluateVolatility(
   _poolId: string,
-  _windowSeconds: number,
+  windowSeconds: number,
 ): Effect.Effect<PolicyEvaluation, PolicyEvaluationError> {
-  // TODO: #323 - Read TWAP from AetherHook to compute volatility
+  // #323: the TWAP read path itself lives in the queue-handler evaluation
+  // (AetherHook getLatestObservation staleness check + getCurrentTwap, see
+  // services/keeper-twap.ts). This policy layer has no chain/TWAP source, so
+  // it cannot compute realized volatility — but it must not bless an
+  // out-of-bounds window either. Invalid window => fail closed.
+  if (resolveTwapWindowSeconds(windowSeconds) === null) {
+    return Effect.succeed({
+      shouldExecute: false,
+      policy: "realized_volatility",
+      reason: "TWAP window out of bounds [1, 3600] — volatility check skipped (fail closed, #323)",
+      confidence: 0,
+    })
+  }
   // For now, return a conservative default
   return Effect.succeed({
     shouldExecute: true,
@@ -249,7 +262,7 @@ const makeKeeperService = Effect.gen(function* () {
 
       // 1. Check pending TP/SL orders
       const pendingOrders = (yield* sql`
-        SELECT * FROM tp_sl_orders
+        SELECT id, pool_id, trigger_price_x18, twap_window FROM tp_sl_orders
         WHERE chain_id = ${chainId} AND status = 'pending' AND deadline > ${Date.now()}
         ORDER BY created_at ASC
         LIMIT 100
@@ -264,17 +277,22 @@ const makeKeeperService = Effect.gen(function* () {
           twapWindow: row.twap_window as number,
         }
 
-        // ponytail: trigger evaluation is not implemented yet (needs PoolManager
-        // spot + AetherHook TWAP reads). Orders are counted as checked only —
-        // nothing is triggered or executed, and ordersTriggered is deliberately
-        // absent from KeeperTickResult so operators don't mistake a stub 0 for
-        // real activity.
+        // ponytail: this D1 tick still does not evaluate triggers — real
+        // TP/SL evaluation runs in the queue handler (cron-handler enqueues;
+        // queue-handler reads spot + AetherHook TWAP with the #323 staleness
+        // guard in services/keeper-twap.ts). Orders are counted as checked
+        // only here — nothing is triggered or executed, and ordersTriggered
+        // is deliberately absent from KeeperTickResult so operators don't
+        // mistake a stub 0 for real activity.
         console.warn(`[Keeper] Order ${order.id}: trigger evaluation not implemented yet — skipped`)
       }
 
       // 2. Check active position policies for rebalancing
       const activePolicies = (yield* sql`
-        SELECT * FROM position_policies
+        SELECT id, user_address, position_id, pool_id, policy_type, is_active,
+               last_rebalance_at, rebalance_count, min_drift_bps, cooldown_seconds,
+               created_at, chain_id
+        FROM position_policies
         WHERE chain_id = ${chainId} AND is_active = 1
         LIMIT 50
       `) as unknown as readonly Record<string, unknown>[]
@@ -349,7 +367,10 @@ const makeKeeperService = Effect.gen(function* () {
   const getActivePolicies = (chainId: number): Effect.Effect<readonly PositionPolicy[], KeeperError, never> =>
     Effect.gen(function* () {
       const rows = (yield* sql`
-        SELECT * FROM position_policies
+        SELECT id, user_address, position_id, pool_id, policy_type, is_active,
+               last_rebalance_at, rebalance_count, min_drift_bps, cooldown_seconds,
+               created_at, chain_id
+        FROM position_policies
         WHERE chain_id = ${chainId} AND is_active = 1
         ORDER BY created_at DESC
       `) as unknown as readonly Record<string, unknown>[]
