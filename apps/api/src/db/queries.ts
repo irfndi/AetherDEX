@@ -768,6 +768,8 @@ export const deletePositionPolicy = (chainId: number, policyId: number, userAddr
       RETURNING id
     `
     return rows.length > 0
+  })
+
 export interface UserPositionProfitabilityInput {
   readonly chainId: number
   readonly protocol: "v3" | "v4"
