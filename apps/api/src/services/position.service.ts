@@ -6,7 +6,17 @@
 
 import { Context, Effect, Layer } from "effect"
 import { SqlClient } from "effect/sql"
-import { listLiquidityEvents, updateLiquidityPosition, updateV4LiquidityPosition } from "../db/queries"
+import {
+  getPoolObservationAtOrBefore,
+  getPositionProfitabilityInputs,
+  listLiquidityEvents,
+  type PositionProfitabilityInputs,
+  updateLiquidityPosition,
+  updateV4LiquidityPosition,
+} from "../db/queries"
+
+export type { PositionProfitabilityInputs }
+
 import { type LiquidityPosition, rowToLiquidityPosition } from "../db/schema"
 import type { V3LiquidityEvent } from "./v3-liquidity-events"
 import { reduceV3PositionEvents } from "./v3-position-reducer"
@@ -60,6 +70,12 @@ export interface PositionService {
     chainId: number,
     state: V4PositionState,
   ) => Effect.Effect<number | null, RecordPositionError>
+  /** Fee/IL inputs + net-of-gas summary for one position (0012), or null when unindexed. */
+  readonly getProfitabilityInputs: (
+    chainId: number,
+    protocol: "v3" | "v4",
+    tokenId: string,
+  ) => Effect.Effect<PositionProfitabilityInputs | null, RecordPositionError>
 }
 
 // --- Tag ---
@@ -109,8 +125,10 @@ const makePositionService = Effect.gen(function* () {
       const rows = (yield* sql`
         INSERT INTO liquidity_positions
           (chain_id, protocol, token_id, user_address, pool_id, tick_lower, tick_upper, liquidity, amount0, amount1,
-           fees_earned_token0, fees_earned_token1, is_active, created_at, updated_at)
-        VALUES (${input.chainId ?? 1}, ${input.protocol ?? "v4"}, ${input.tokenId ?? null}, ${input.userAddress}, ${input.poolId}, ${input.tickLower}, ${input.tickUpper}, ${input.liquidity}, ${input.amount0}, ${input.amount1}, '0', '0', 1, ${now}, ${now})
+           fees_earned_token0, fees_earned_token1, cost_basis_token0, cost_basis_token1,
+           deposited_amount0, deposited_amount1, fees_collected_token0, fees_collected_token1,
+           is_active, created_at, updated_at)
+        VALUES (${input.chainId ?? 1}, ${input.protocol ?? "v4"}, ${input.tokenId ?? null}, ${input.userAddress}, ${input.poolId}, ${input.tickLower}, ${input.tickUpper}, ${input.liquidity}, ${input.amount0}, ${input.amount1}, '0', '0', ${input.amount0}, ${input.amount1}, ${input.amount0}, ${input.amount1}, '0', '0', 1, ${now}, ${now})
         RETURNING id
       `) as unknown as readonly Record<string, unknown>[]
       const id = rows[0]?.id
@@ -137,7 +155,8 @@ const makePositionService = Effect.gen(function* () {
       )
       const normalized: V3LiquidityEvent[] = events.map((event) => ({
         protocol: "v3",
-        eventType: event.eventType,
+        // v3 rows never carry 'donate' (v4-only, 0012); the cast narrows the DB union.
+        eventType: event.eventType as V3LiquidityEvent["eventType"],
         txHash: event.txHash as `0x${string}`,
         logIndex: event.logIndex,
         blockNumber: event.blockNumber,
@@ -152,6 +171,25 @@ const makePositionService = Effect.gen(function* () {
       }))
       const state = reduceV3PositionEvents(normalized).get(tokenId)
       if (!state || state.ownerAddress?.toLowerCase() !== userAddress.toLowerCase()) return null
+      // Entry-tick snapshot (0012): nearest retained pool observation at or
+      // before the first increase. Missing observation => tick fields stay
+      // NULL (COALESCE in updateLiquidityPosition preserves prior values).
+      let entryTick: number | null = null
+      let entrySqrtPriceX96: string | null = null
+      if (state.entryBlockNumber !== null) {
+        const poolRows = (yield* sql`
+          SELECT pool_id FROM liquidity_positions
+          WHERE chain_id = ${chainId} AND protocol = 'v3' AND token_id = ${tokenId}
+        `) as unknown as readonly Record<string, unknown>[]
+        const poolId = poolRows[0]?.pool_id as string | undefined
+        if (poolId) {
+          const observation = yield* getPoolObservationAtOrBefore(chainId, "v3", poolId, state.entryBlockNumber).pipe(
+            Effect.provideService(SqlClient.SqlClient, sql),
+          )
+          entryTick = observation?.tick ?? null
+          entrySqrtPriceX96 = observation?.sqrtPriceX96 ?? null
+        }
+      }
       const positionId = yield* updateLiquidityPosition({
         chainId,
         tokenId,
@@ -164,6 +202,13 @@ const makePositionService = Effect.gen(function* () {
         costBasis0: state.costBasis0.toString(),
         costBasis1: state.costBasis1.toString(),
         isActive: state.isActive,
+        deposited0: state.deposited0.toString(),
+        deposited1: state.deposited1.toString(),
+        feesCollected0: state.fees0.toString(),
+        feesCollected1: state.fees1.toString(),
+        entryBlockNumber: state.entryBlockNumber,
+        entryTick,
+        entrySqrtPriceX96,
       }).pipe(Effect.provideService(SqlClient.SqlClient, sql))
       if (!positionId.updated) return null
       const rows = yield* sql`
@@ -202,11 +247,24 @@ const makePositionService = Effect.gen(function* () {
           ),
         )
 
+  const getProfitabilityInputs = (
+    chainId: number,
+    protocol: "v3" | "v4",
+    tokenId: string,
+  ): Effect.Effect<PositionProfitabilityInputs | null, RecordPositionError, never> =>
+    getPositionProfitabilityInputs(chainId, protocol, tokenId).pipe(
+      Effect.provideService(SqlClient.SqlClient, sql),
+      Effect.catch((error) =>
+        Effect.fail(error instanceof RecordPositionError ? error : new RecordPositionError(String(error))),
+      ),
+    )
+
   return {
     listByUser,
     recordPosition,
     reconcileV3Position,
     reconcileV4Position,
+    getProfitabilityInputs,
   }
 })
 

@@ -36,8 +36,47 @@ describe("reduceV3PositionEvents", () => {
       amount1: 12n,
       fees0: 2n,
       fees1: 3n,
-      costBasis0: 10n,
-      costBasis1: 20n,
+      // Decrease of 40/100 liquidity scales remaining cost basis to 60%.
+      costBasis0: 6n,
+      costBasis1: 12n,
+      deposited0: 10n,
+      deposited1: 20n,
+      owed0: 4n,
+      owed1: 8n,
+      entryBlockNumber: 2,
+    })
+  })
+
+  it("offsets decrease principal owed before counting collect as fees", () => {
+    const positions = reduceV3PositionEvents([
+      event({ eventType: "increase", blockNumber: 1 }),
+      event({ eventType: "decrease", blockNumber: 2, liquidityDelta: "40", amount0: "4", amount1: "8" }),
+      // Collect pays the 4/8 principal already credited by the decrease plus
+      // 2/2 of true fees — only the excess is fee income.
+      event({ eventType: "collect", blockNumber: 3, amount0: "6", amount1: "10" }),
+    ])
+    expect(positions.get("7")).toMatchObject({
+      fees0: 2n,
+      fees1: 2n,
+      owed0: 0n,
+      owed1: 0n,
+      deposited0: 10n,
+      deposited1: 20n,
+    })
+  })
+
+  it("zeroes remaining cost basis on full exit", () => {
+    const positions = reduceV3PositionEvents([
+      event({ eventType: "increase", blockNumber: 1 }),
+      event({ eventType: "decrease", blockNumber: 2, liquidityDelta: "100", amount0: "10", amount1: "20" }),
+    ])
+    expect(positions.get("7")).toMatchObject({
+      isActive: false,
+      liquidity: 0n,
+      costBasis0: 0n,
+      costBasis1: 0n,
+      deposited0: 10n,
+      deposited1: 20n,
     })
   })
 

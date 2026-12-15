@@ -19,6 +19,7 @@ import m0004 from "../migrations/0004_phase1_chain_and_events.sql?raw"
 import m0005 from "../migrations/0005_chain_qualified_pool_keys.sql?raw"
 import m0006 from "../migrations/0006_chain_qualified_price_cache.sql?raw"
 import m0007 from "../migrations/0007_v3_indexer_cursor.sql?raw"
+import m0012 from "../migrations/0012_profitability_retention.sql?raw"
 import { makeDbLayer } from "../src/db/client"
 import {
   type IndexerChainConfig,
@@ -28,7 +29,7 @@ import {
 } from "../src/services/indexer.service"
 import { V4_POOL_MANAGER_ABI } from "../src/services/indexer-events"
 
-const MIGRATIONS = [m0001, m0002, m0003, m0004, m0005, m0006, m0007]
+const MIGRATIONS = [m0001, m0002, m0003, m0004, m0005, m0006, m0007, m0012]
 
 /**
  * Split a migration script into single statements. Line comments are stripped

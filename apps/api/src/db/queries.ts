@@ -7,8 +7,11 @@ import { SqlClient } from "effect/sql"
 import {
   type LiquidityEvent,
   type Pool,
+  type PoolObservation,
   rowToLiquidityEvent,
+  rowToLiquidityPosition,
   rowToPool,
+  rowToPoolObservation,
   rowToToken,
   rowToTransaction,
   rowToUser,
@@ -122,10 +125,32 @@ export const insertTransaction = (tx: Omit<Transaction, "id" | "createdAt">) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
     yield* sql`
-      INSERT INTO transactions (chain_id, tx_hash, user_address, pool_id, tx_type, token_in, token_out, amount_in, amount_out, amount_usd, gas_used, gas_price, block_number, block_timestamp, status, created_at)
-      VALUES (${tx.chainId}, ${tx.txHash}, ${tx.userAddress}, ${tx.poolId}, ${tx.txType}, ${tx.tokenIn}, ${tx.tokenOut}, ${tx.amountIn}, ${tx.amountOut}, ${tx.amountUsd}, ${tx.gasUsed}, ${tx.gasPrice}, ${tx.blockNumber}, ${tx.blockTimestamp}, ${tx.status}, ${Date.now()})
+      INSERT INTO transactions (chain_id, tx_hash, user_address, pool_id, tx_type, token_in, token_out, amount_in, amount_out, amount_usd, gas_used, gas_price, gas_cost_wei, block_number, block_timestamp, status, created_at)
+      VALUES (${tx.chainId}, ${tx.txHash}, ${tx.userAddress}, ${tx.poolId}, ${tx.txType}, ${tx.tokenIn}, ${tx.tokenOut}, ${tx.amountIn}, ${tx.amountOut}, ${tx.amountUsd}, ${tx.gasUsed}, ${tx.gasPrice}, ${tx.gasCostWei ?? null}, ${tx.blockNumber}, ${tx.blockTimestamp}, ${tx.status}, ${Date.now()})
       ON CONFLICT(chain_id, tx_hash) DO NOTHING
     `
+  })
+
+/**
+ * Backfill receipt gas on an already-recorded transaction (0012).
+ * `gasCostWei` is derived here (gasUsed * gasPrice) so callers cannot store
+ * an inconsistent triple. Returns whether a row matched.
+ */
+export const recordTransactionGas = (
+  chainId: number,
+  txHash: string,
+  gas: { readonly gasUsed: number; readonly gasPrice: string },
+) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    const gasCostWei = (BigInt(gas.gasUsed) * BigInt(gas.gasPrice)).toString()
+    const rows = yield* sql`
+      UPDATE transactions
+      SET gas_used = ${gas.gasUsed}, gas_price = ${gas.gasPrice}, gas_cost_wei = ${gasCostWei}
+      WHERE chain_id = ${chainId} AND tx_hash = ${txHash}
+      RETURNING id
+    `
+    return rows.length > 0
   })
 
 /* ============ USERS ============ */
@@ -165,6 +190,10 @@ export interface RecordSwapInput {
   amountUsd: number | null
   blockNumber: number
   blockTimestamp: number
+  /** Receipt enrichment from the indexer (0012); NULL when no receipt was available. */
+  readonly gasUsed?: number | null
+  readonly gasPrice?: string | null
+  readonly gasCostWei?: string | null
 }
 
 export const recordSwap = (tx: RecordSwapInput) =>
@@ -172,8 +201,8 @@ export const recordSwap = (tx: RecordSwapInput) =>
     const sql = yield* SqlClient.SqlClient
     yield* sql`
       INSERT INTO transactions
-        (chain_id, tx_hash, user_address, pool_id, tx_type, token_in, token_out, amount_in, amount_out, amount_usd, block_number, block_timestamp, status, created_at)
-      VALUES (${tx.chainId}, ${tx.txHash}, ${tx.userAddress}, ${tx.poolId}, 'swap', ${tx.tokenIn}, ${tx.tokenOut}, ${tx.amountIn}, ${tx.amountOut}, ${tx.amountUsd}, ${tx.blockNumber}, ${tx.blockTimestamp}, 'pending', ${Date.now()})
+        (chain_id, tx_hash, user_address, pool_id, tx_type, token_in, token_out, amount_in, amount_out, amount_usd, gas_used, gas_price, gas_cost_wei, block_number, block_timestamp, status, created_at)
+      VALUES (${tx.chainId}, ${tx.txHash}, ${tx.userAddress}, ${tx.poolId}, 'swap', ${tx.tokenIn}, ${tx.tokenOut}, ${tx.amountIn}, ${tx.amountOut}, ${tx.amountUsd}, ${tx.gasUsed ?? null}, ${tx.gasPrice ?? null}, ${tx.gasCostWei ?? null}, ${tx.blockNumber}, ${tx.blockTimestamp}, 'pending', ${Date.now()})
       ON CONFLICT(chain_id, tx_hash) DO NOTHING
     `
   })
@@ -184,10 +213,11 @@ export const insertLiquidityEvent = (event: Omit<LiquidityEvent, "id" | "created
     yield* sql`
       INSERT INTO liquidity_events
         (chain_id, protocol, event_type, tx_hash, log_index, block_number, block_timestamp, pool_id, token_id,
-         owner_address, tick_lower, tick_upper, liquidity_delta, amount0, amount1, created_at)
+         owner_address, tick_lower, tick_upper, liquidity_delta, amount0, amount1, gas_used, gas_price, gas_cost_wei, created_at)
       VALUES (${event.chainId}, ${event.protocol}, ${event.eventType}, ${event.txHash}, ${event.logIndex},
         ${event.blockNumber}, ${event.blockTimestamp}, ${event.poolId}, ${event.tokenId}, ${event.ownerAddress},
-        ${event.tickLower}, ${event.tickUpper}, ${event.liquidityDelta}, ${event.amount0}, ${event.amount1}, ${Date.now()})
+        ${event.tickLower}, ${event.tickUpper}, ${event.liquidityDelta}, ${event.amount0}, ${event.amount1},
+        ${event.gasUsed ?? null}, ${event.gasPrice ?? null}, ${event.gasCostWei ?? null}, ${Date.now()})
       ON CONFLICT(chain_id, tx_hash, log_index) DO NOTHING
     `
   })
@@ -223,7 +253,8 @@ export const listLiquidityEvents = (chainId: number, protocol: "v3" | "v4", toke
     // position's events, not the table.
     const rows = yield* sql`
       SELECT id, chain_id, protocol, event_type, tx_hash, log_index, block_number, block_timestamp,
-             pool_id, token_id, owner_address, tick_lower, tick_upper, liquidity_delta, amount0, amount1, created_at
+             pool_id, token_id, owner_address, tick_lower, tick_upper, liquidity_delta, amount0, amount1,
+             gas_used, gas_price, gas_cost_wei, created_at
       FROM liquidity_events
       WHERE chain_id = ${chainId} AND protocol = ${protocol} AND token_id = ${tokenId}
       ORDER BY block_number ASC, log_index ASC
@@ -245,6 +276,14 @@ export const updateLiquidityPosition = (input: {
   costBasis0: string
   costBasis1: string
   isActive: boolean
+  /** 0012 inputs; omitted/null keeps the stored value (COALESCE) so partial reconciles never wipe them. */
+  readonly deposited0?: string | null
+  readonly deposited1?: string | null
+  readonly feesCollected0?: string | null
+  readonly feesCollected1?: string | null
+  readonly entryBlockNumber?: number | null
+  readonly entryTick?: number | null
+  readonly entrySqrtPriceX96?: string | null
 }) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
@@ -253,6 +292,13 @@ export const updateLiquidityPosition = (input: {
       SET user_address = ${input.ownerAddress}, liquidity = ${input.liquidity}, amount0 = ${input.amount0},
           amount1 = ${input.amount1}, fees_earned_token0 = ${input.fees0}, fees_earned_token1 = ${input.fees1},
           cost_basis_token0 = ${input.costBasis0}, cost_basis_token1 = ${input.costBasis1},
+          deposited_amount0 = COALESCE(${input.deposited0 ?? null}, deposited_amount0),
+          deposited_amount1 = COALESCE(${input.deposited1 ?? null}, deposited_amount1),
+          fees_collected_token0 = COALESCE(${input.feesCollected0 ?? null}, fees_collected_token0),
+          fees_collected_token1 = COALESCE(${input.feesCollected1 ?? null}, fees_collected_token1),
+          entry_block_number = COALESCE(${input.entryBlockNumber ?? null}, entry_block_number),
+          entry_tick = COALESCE(${input.entryTick ?? null}, entry_tick),
+          entry_sqrt_price_x96 = COALESCE(${input.entrySqrtPriceX96 ?? null}, entry_sqrt_price_x96),
           is_active = ${input.isActive ? 1 : 0}, updated_at = ${Date.now()}
       WHERE chain_id = ${input.chainId} AND protocol = 'v3' AND token_id = ${input.tokenId}
       RETURNING id
@@ -282,4 +328,278 @@ export const updateV4LiquidityPosition = (input: {
     const id = rows[0]?.id
     const result: PositionUpdateResult = typeof id === "number" ? { updated: true, id } : { updated: false }
     return result
+  })
+
+/* ============ POOL OBSERVATIONS (0012 profitability retention) ============ */
+
+const OBSERVATION_COLUMNS =
+  "id, chain_id, protocol, pool_id, block_number, block_timestamp, log_index, tx_hash, source_event, tick, sqrt_price_x96, liquidity, fee, amount0, amount1"
+
+/**
+ * Insert observations in batched multi-row statements so a swap-heavy
+ * indexer batch stays within its D1 statement budget. Chunk size is capped
+ * by D1's 100-bound-parameter-per-statement limit: 15 columns x 6 rows = 90
+ * parameters (7 rows = 105 fails with "too many SQL variables"). Idempotent
+ * via UNIQUE(chain_id, protocol, tx_hash, log_index) — re-indexing a range
+ * (backfill) never duplicates rows.
+ */
+export const insertPoolObservations = (observations: readonly PoolObservation[]) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    const BATCH = 6
+    for (let start = 0; start < observations.length; start += BATCH) {
+      const chunk = observations.slice(start, start + BATCH).map((o) => ({
+        chain_id: o.chainId,
+        protocol: o.protocol,
+        pool_id: o.poolId,
+        block_number: o.blockNumber,
+        block_timestamp: o.blockTimestamp,
+        log_index: o.logIndex,
+        tx_hash: o.txHash,
+        source_event: o.sourceEvent,
+        tick: o.tick,
+        sqrt_price_x96: o.sqrtPriceX96,
+        liquidity: o.liquidity,
+        fee: o.fee,
+        amount0: o.amount0,
+        amount1: o.amount1,
+        created_at: Date.now(),
+      }))
+      yield* sql`INSERT INTO pool_observations ${sql.insert(chunk as unknown as [Record<string, unknown>, ...Record<string, unknown>[]])} ON CONFLICT(chain_id, protocol, tx_hash, log_index) DO NOTHING`
+    }
+  })
+
+/** Retained tick series for one (chain, protocol, pool), oldest first. Bounded by clampLimit. */
+export const getPoolObservations = (
+  chainId: number,
+  protocol: "v3" | "v4",
+  poolId: string,
+  opts: { readonly fromBlock?: number; readonly toBlock?: number; readonly limit?: number } = {},
+) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    const fromBlock = opts.fromBlock ?? 0
+    const toBlock = opts.toBlock ?? Number.MAX_SAFE_INTEGER
+    const rows = yield* sql`
+      SELECT ${sql.unsafe(OBSERVATION_COLUMNS)} FROM pool_observations
+      WHERE chain_id = ${chainId} AND protocol = ${protocol} AND pool_id = ${poolId}
+        AND block_number >= ${fromBlock} AND block_number <= ${toBlock}
+      ORDER BY block_number ASC, log_index ASC
+      LIMIT ${clampLimit(opts.limit ?? 500, 500)}
+    `
+    return rows.map((r) => rowToPoolObservation(r as Record<string, unknown>))
+  })
+
+/** Latest observation at or before `blockNumber` (entry-tick snapshot source), or null. */
+export const getPoolObservationAtOrBefore = (
+  chainId: number,
+  protocol: "v3" | "v4",
+  poolId: string,
+  blockNumber: number,
+) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    const rows = yield* sql`
+      SELECT ${sql.unsafe(OBSERVATION_COLUMNS)} FROM pool_observations
+      WHERE chain_id = ${chainId} AND protocol = ${protocol} AND pool_id = ${poolId} AND block_number <= ${blockNumber}
+      ORDER BY block_number DESC, log_index DESC
+      LIMIT 1
+    `
+    return rows.length === 0 ? null : rowToPoolObservation(rows[0] as Record<string, unknown>)
+  })
+
+export interface Pool24hAggregates {
+  readonly chainId: number
+  readonly protocol: "v3" | "v4"
+  readonly poolId: string
+  readonly windowStartSeconds: number
+  readonly windowEndSeconds: number
+  readonly swapCount24h: number
+  readonly observationCount24h: number
+  /** Exact sums of |amount| over swap observations (bigints as strings). NOT USD. */
+  readonly volumeToken0_24h: string
+  readonly volumeToken1_24h: string
+  /**
+   * Estimated pool fees per token: |amountIn| * feePips / 1e6 summed per swap
+   * (floor per swap). An estimate, not fee-growth accounting — the exact
+   * per-swap fee split is not in the Swap event. Swaps with no known fee
+   * tier (v3 rows without a pools.fee) are excluded and counted separately.
+   */
+  readonly estimatedFeesToken0_24h: string
+  readonly estimatedFeesToken1_24h: string
+  readonly unknownFeeSwapCount: number
+  readonly firstTickInWindow: number | null
+  readonly lastTickInWindow: number | null
+  readonly lastSqrtPriceX96: string | null
+  readonly lastBlockTimestamp: number | null
+}
+
+/**
+ * Computed 24h aggregates from retained observations — the replacement for
+ * the static pools.volume_24h_usd/fees_24h_usd columns (there is no retained
+ * USD price series to value amounts with; see migration 0012).
+ * Sums are BigInt-exact in TS (amounts can exceed SQLite's 64-bit INTEGER).
+ */
+export const getPool24hAggregates = (chainId: number, protocol: "v3" | "v4", poolId: string, nowSeconds: number) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    const windowStart = nowSeconds - 86_400
+    const rows = yield* sql`
+      SELECT o.source_event, o.tick, o.sqrt_price_x96, o.block_timestamp, o.fee AS obs_fee, o.amount0, o.amount1,
+             pools.fee AS pool_fee
+      FROM pool_observations o
+      LEFT JOIN pools ON pools.chain_id = o.chain_id AND pools.pool_id = o.pool_id
+      WHERE o.chain_id = ${chainId} AND o.protocol = ${protocol} AND o.pool_id = ${poolId}
+        AND o.block_timestamp >= ${windowStart} AND o.block_timestamp <= ${nowSeconds}
+      ORDER BY o.block_number ASC, o.log_index ASC
+    `
+    let swapCount = 0
+    let volume0 = 0n
+    let volume1 = 0n
+    let fees0 = 0n
+    let fees1 = 0n
+    let unknownFeeSwapCount = 0
+    let firstTick: number | null = null
+    let lastTick: number | null = null
+    let lastSqrt: string | null = null
+    let lastTs: number | null = null
+    for (const raw of rows) {
+      const row = raw as Record<string, unknown>
+      const tick = row.tick as number
+      if (firstTick === null) firstTick = tick
+      lastTick = tick
+      lastSqrt = row.sqrt_price_x96 as string
+      lastTs = row.block_timestamp as number
+      if (row.source_event !== "swap" || row.amount0 === null || row.amount1 === null) continue
+      swapCount += 1
+      const amount0 = BigInt(row.amount0 as string)
+      const amount1 = BigInt(row.amount1 as string)
+      volume0 += amount0 < 0n ? -amount0 : amount0
+      volume1 += amount1 < 0n ? -amount1 : amount1
+      const feePips = (row.obs_fee as number | null) ?? (row.pool_fee as number | null)
+      // amount0 > 0n => token0 flowed INTO the pool: token0 is the fee-paying side.
+      const inAmount = amount0 > 0n ? amount0 : amount1 > 0n ? amount1 : null
+      if (inAmount === null) continue
+      if (feePips === null) {
+        unknownFeeSwapCount += 1
+        continue
+      }
+      const feeAmount = (inAmount * BigInt(feePips)) / 1_000_000n
+      if (amount0 > 0n) fees0 += feeAmount
+      else fees1 += feeAmount
+    }
+    return {
+      chainId,
+      protocol,
+      poolId,
+      windowStartSeconds: windowStart,
+      windowEndSeconds: nowSeconds,
+      swapCount24h: swapCount,
+      observationCount24h: rows.length,
+      volumeToken0_24h: volume0.toString(),
+      volumeToken1_24h: volume1.toString(),
+      estimatedFeesToken0_24h: fees0.toString(),
+      estimatedFeesToken1_24h: fees1.toString(),
+      unknownFeeSwapCount,
+      firstTickInWindow: firstTick,
+      lastTickInWindow: lastTick,
+      lastSqrtPriceX96: lastSqrt,
+      lastBlockTimestamp: lastTs,
+    } satisfies Pool24hAggregates
+  })
+
+export interface PositionProfitabilityInputs {
+  readonly chainId: number
+  readonly protocol: "v3" | "v4"
+  readonly tokenId: string
+  readonly poolId: string
+  readonly ownerAddress: string
+  readonly isActive: boolean
+  readonly tickLower: number
+  readonly tickUpper: number
+  readonly liquidity: string
+  /** Current holdings (v3 reducer amounts; v4 rows carry amounts only via recordPosition). */
+  readonly amount0: string
+  readonly amount1: string
+  readonly depositedAmount0: string | null
+  readonly depositedAmount1: string | null
+  /** Remaining cost basis (v3: proportionally reduced on decrease). */
+  readonly costBasisToken0: string
+  readonly costBasisToken1: string
+  readonly feesEarnedToken0: string
+  readonly feesEarnedToken1: string
+  readonly feesCollectedToken0: string | null
+  readonly feesCollectedToken1: string | null
+  readonly feesUsd: number | null
+  readonly costBasisUsd: number | null
+  readonly entryBlockNumber: number | null
+  readonly entryTick: number | null
+  readonly entrySqrtPriceX96: string | null
+  /**
+   * Net-of-gas input: sum of gas_cost_wei over this position's liquidity
+   * events (v3 tokenId-keyed). NULL when no event has known gas — v4 events
+   * carry no tokenId, so v4 gas is not position-attributable from logs.
+   */
+  readonly gasCostWeiTotal: string | null
+  readonly gasKnownEventCount: number
+  readonly gasEventCount: number
+}
+
+/** Fee/IL inputs + net-of-gas summary for one position, or null when no row exists. */
+export const getPositionProfitabilityInputs = (chainId: number, protocol: "v3" | "v4", tokenId: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    const rows = yield* sql`
+      SELECT id, chain_id, protocol, token_id, user_address, pool_id, tick_lower, tick_upper,
+             liquidity, amount0, amount1, fees_earned_token0, fees_earned_token1,
+             cost_basis_token0, cost_basis_token1, deposited_amount0, deposited_amount1,
+             fees_collected_token0, fees_collected_token1, entry_block_number, entry_tick, entry_sqrt_price_x96,
+             fees_usd, cost_basis_usd, is_active, created_at, updated_at
+      FROM liquidity_positions
+      WHERE chain_id = ${chainId} AND protocol = ${protocol} AND token_id = ${tokenId}
+    `
+    if (rows.length === 0) return null
+    const position = rowToLiquidityPosition(rows[0] as Record<string, unknown>)
+    const gasRows = yield* sql`
+      SELECT gas_cost_wei FROM liquidity_events
+      WHERE chain_id = ${chainId} AND protocol = ${protocol} AND token_id = ${tokenId}
+    `
+    let gasTotal: bigint | null = null
+    let gasKnown = 0
+    for (const raw of gasRows) {
+      const cost = (raw as Record<string, unknown>).gas_cost_wei as string | null
+      if (cost === null) continue
+      gasKnown += 1
+      gasTotal = (gasTotal ?? 0n) + BigInt(cost)
+    }
+    const inputs: PositionProfitabilityInputs = {
+      chainId: position.chainId,
+      protocol: position.protocol,
+      tokenId: position.tokenId ?? tokenId,
+      poolId: position.poolId,
+      ownerAddress: position.userAddress,
+      isActive: position.isActive,
+      tickLower: position.tickLower,
+      tickUpper: position.tickUpper,
+      liquidity: position.liquidity,
+      amount0: position.amount0,
+      amount1: position.amount1,
+      depositedAmount0: position.depositedAmount0 ?? null,
+      depositedAmount1: position.depositedAmount1 ?? null,
+      costBasisToken0: position.costBasisToken0,
+      costBasisToken1: position.costBasisToken1,
+      feesEarnedToken0: position.feesEarnedToken0,
+      feesEarnedToken1: position.feesEarnedToken1,
+      feesCollectedToken0: position.feesCollectedToken0 ?? null,
+      feesCollectedToken1: position.feesCollectedToken1 ?? null,
+      feesUsd: position.feesUsd ?? null,
+      costBasisUsd: position.costBasisUsd ?? null,
+      entryBlockNumber: position.entryBlockNumber ?? null,
+      entryTick: position.entryTick ?? null,
+      entrySqrtPriceX96: position.entrySqrtPriceX96 ?? null,
+      gasCostWeiTotal: gasTotal === null ? null : gasTotal.toString(),
+      gasKnownEventCount: gasKnown,
+      gasEventCount: gasRows.length,
+    }
+    return inputs
   })
