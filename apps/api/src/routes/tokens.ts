@@ -11,6 +11,7 @@ import { Effect, Layer } from "effect"
 import { Hono } from "hono"
 import { getAddress } from "viem"
 import { makeDbLayer } from "../db/client"
+import { compactTokenList, wantsCompact } from "../lib/compact"
 import { runEffect } from "../lib/effect-bridge"
 import {
   makeTokenListFetcherLayer,
@@ -75,6 +76,12 @@ tokens.get("/", async (c) => {
     // The canonical list is fully verified (isVerified: true); honor the filter
     // so ?verified=true returns the list and ?verified=false returns none.
     const filtered = verified === undefined ? list : list.filter((token) => token.isVerified === verified)
+    // BR compact v1 (opt-in): tuple rows; envelope chainId from the (chain-scoped) rows.
+    if (wantsCompact(c)) {
+      const parsedChainId = Number.parseInt(c.env.CHAIN_ID, 10)
+      const envelopeChainId = filtered[0]?.chainId ?? (Number.isNaN(parsedChainId) ? 1 : parsedChainId)
+      return c.json(compactTokenList(filtered, envelopeChainId))
+    }
     return c.json({ tokens: filtered, count: filtered.length })
   } catch (err) {
     console.error("[tokens] GET / failed:", err)

@@ -186,6 +186,28 @@ describe("runKeeperTick", () => {
     await expect(runKeeperTick(cronEnv as CronEnv)).resolves.toBeUndefined()
     expect(cronEnv.queues.keeperQueue.send).not.toHaveBeenCalled()
   })
+
+  it("PERF: enqueues via sendBatch (one queue op) when the binding supports it", async () => {
+    const poolId = poolIdFor(3)
+    await seedPool(poolId)
+    await seedOrder(501, poolId, { onchainOrderId: "500" })
+    await seedOrder(502, poolId, { onchainOrderId: "501" })
+
+    const send = vi.fn(async () => {})
+    const sendBatch = vi.fn(async () => {})
+    const cronEnv = makeCronEnv({
+      KEEPER_QUEUE: { send, sendBatch } as unknown as CronEnv["KEEPER_QUEUE"],
+    })
+    await runKeeperTick(cronEnv as CronEnv)
+
+    expect(send).not.toHaveBeenCalled()
+    expect(sendBatch).toHaveBeenCalled()
+    const bodies = (sendBatch.mock.calls as unknown[][]).flatMap((call) =>
+      (call[0] as { body: { type: string; orderId?: number } }[]).map((m) => m.body),
+    )
+    expect(bodies).toContainEqual(expect.objectContaining({ type: "tp-sl-evaluate", orderId: 501 }))
+    expect(bodies).toContainEqual(expect.objectContaining({ type: "tp-sl-evaluate", orderId: 502 }))
+  })
 })
 
 describe("refreshTopPools", () => {

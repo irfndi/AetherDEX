@@ -10,12 +10,12 @@ this file is only how to run it.
 bash tooling/perf/run.sh
 ```
 
-| Section | What | Output |
-|---|---|---|
-| (a) | API microbench: `bench.ts` imports real production code (`simulateExactInputSwap`, `validateTokenList`, `reduceV3PositionEvents`) | `results/api-bench.json` |
-| (b) | Web build: official `bun run build` in `apps/web` (tsr + tsc + vite), timed, dist bytes (+ gzip, + sourcemap split) | `results/web-build.log` |
-| (c) | Forge gas snapshot for `AetherHookTest` (hook swap path), fuzz-runs=16, fuzz-seed=42 | `results/forge-gas-current.txt`, diffed vs committed `forge-gas-snapshot.txt` |
-| (d) | Vitest per-file top-10 for web + api (`--reporter=json` → `summarize-vitest.ts`) | `results/vitest-{web,api}.json` |
+| Section | What                                                                                                                              | Output                                                                        |
+| ------- | --------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| (a)     | API microbench: `bench.ts` imports real production code (`simulateExactInputSwap`, `validateTokenList`, `reduceV3PositionEvents`) | `results/api-bench.json`                                                      |
+| (b)     | Web build: official `bun run build` in `apps/web` (tsr + tsc + vite), timed, dist bytes (+ gzip, + sourcemap split)               | `results/web-build.log`                                                       |
+| (c)     | Forge gas snapshot for `AetherHookTest` (hook swap path), fuzz-runs=16, fuzz-seed=42                                              | `results/forge-gas-current.txt`, diffed vs committed `forge-gas-snapshot.txt` |
+| (d)     | Vitest per-file top-10 for web + api (`--reporter=json` → `summarize-vitest.ts`)                                                  | `results/vitest-{web,api}.json`                                               |
 
 Flags: `--skip-api|--skip-web|--skip-forge|--skip-vitest`, `--reps=N` (microbench
 replicates, default 5), `--check` (enforce `budgets.json` + committed gas snapshot,

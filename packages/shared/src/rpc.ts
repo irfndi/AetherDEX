@@ -1,4 +1,4 @@
-import { Rpc, RpcGroup } from "effect/unstable/rpc"
+import { Rpc, RpcGroup } from "effect/rpc"
 import { ListPoolsPayloadSchema, PoolListResponseSchema } from "./schema"
 
 // Contract-only for now: no RpcServer/RpcClient is wired yet. The live
