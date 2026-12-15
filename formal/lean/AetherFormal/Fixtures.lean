@@ -72,6 +72,13 @@ example : protocolFee 123456789 = 123456 ∧
     amountAfterFee 123456789 = 123333333 := by decide
 example : protocolFee 1000000000000000000 = 1000000000000000 ∧
     amountAfterFee 1000000000000000000 = 999000000000000000 := by decide
+-- Aggregate / double-sided fixtures (AetherRouter.sol:253-254):
+-- [1000, 999] charges 1 + 0 = 1 total, nets 999 + 999 = 1998.
+example : totalProtocolFee [1000, 999] = 1 ∧
+    totalAmountAfterFee [1000, 999] = 1998 := by decide
+-- [1999, 2000] charges 1 + 2 = 3 total, nets 1998 + 1998 = 3996.
+example : totalProtocolFee [1999, 2000] = 3 ∧
+    totalAmountAfterFee [1999, 2000] = 3996 := by decide
 
 -- Liquidity delta fixtures: L = 1_000_000 between tick 0 and tick 1000
 -- sqrt prices; exact rationals are 48768.19… (amount0) and

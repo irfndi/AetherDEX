@@ -16,6 +16,7 @@ set -u
 cd "$(dirname "$0")"
 
 failures=0
+checks=0
 
 resolve_binary() {
     if [ -n "${EVERYSTATE_BIN:-}" ]; then
@@ -48,6 +49,7 @@ check() {
     cfg="$3"
     want_status="$4"
     want_name="$5"
+    checks=$((checks + 1))
 
     out="$("$BIN" -json -config "$cfg" "$spec" 2>/dev/null)"
     code=$?
@@ -87,9 +89,23 @@ check "twap-buffer reachable" TwapBuffer.tla         TwapBufferReachability.cfg 
 check "rebalance atomic"    RebalanceAtomicity.tla   RebalanceAtomicity.cfg                   ok       ""
 check "rebalance buggy"     RebalanceAtomicity.tla   RebalanceAtomicityBuggy.cfg              invariant NoStranded
 check "rebalance reachable" RebalanceAtomicity.tla   RebalanceAtomicityReachability.cfg       invariant NeverReminted
+check "entry-fee fixed"     EntryFeeConservation.tla EntryFeeConservation.cfg                   ok       ""
+check "entry-fee buggy-v3"  EntryFeeConservation.tla EntryFeeConservationBuggyV3.cfg              invariant V3ParityFee
+check "entry-fee buggy-ceil" EntryFeeConservation.tla EntryFeeConservationBuggyCeil.cfg          invariant RouterFloorFee
+check "entry-fee buggy-treasury" EntryFeeConservation.tla EntryFeeConservationBuggyTreasury.cfg  invariant TreasuryImmutable
+check "entry-fee reachable" EntryFeeConservation.tla EntryFeeConservationReachability.cfg         invariant NeverFeeCharged
+check "chain-isolation fixed" MultiChainIsolation.tla MultiChainIsolation.cfg                     ok       ""
+check "chain-isolation buggy-leak" MultiChainIsolation.tla MultiChainIsolationBuggyLeak.cfg       invariant NoCrossChainLeak
+check "chain-isolation buggy-overwrite" MultiChainIsolation.tla MultiChainIsolationBuggyOverwrite.cfg invariant StoredTagMatchesKey
+check "chain-isolation reachable" MultiChainIsolation.tla MultiChainIsolationReachability.cfg    invariant NeverCoexist
+check "hook-wraparound fixed" HookBufferWraparound.tla HookBufferWraparound.cfg                    ok       ""
+check "hook-wraparound buggy-saturate" HookBufferWraparound.tla HookBufferWraparoundBuggySaturate.cfg invariant CumCongruentMod
+check "hook-wraparound buggy-stale" HookBufferWraparound.tla HookBufferWraparoundBuggyStale.cfg   invariant NoStaleUse
+check "hook-wraparound buggy-overwritten" HookBufferWraparound.tla HookBufferWraparoundBuggyOverwritten.cfg invariant NoServedOverwritten
+check "hook-wraparound reachable" HookBufferWraparound.tla HookBufferWraparoundReachability.cfg   invariant NeverBothWrapped
 
 if [ "$failures" -ne 0 ]; then
-    echo "run.sh: $failures check(s) failed" >&2
+    echo "run.sh: $failures of $checks check(s) failed" >&2
     exit 1
 fi
-echo "run.sh: all 9 checks matched expectations"
+echo "run.sh: all $checks checks matched expectations"
