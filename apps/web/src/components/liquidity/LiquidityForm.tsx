@@ -1,14 +1,18 @@
-import { type FormEvent, useCallback, useMemo, useState } from "react"
+import { type FormEvent, useCallback, useEffect, useMemo, useState } from "react"
 import { encodeFunctionData, getAddress, isAddress, parseUnits } from "viem"
 import { useAccount, useChainId, usePublicClient, useSwitchChain, useWalletClient } from "wagmi"
 import { API_URL } from "../../lib/api"
 import {
   buildLiquidityRequest,
+  describeLiquidityError,
+  fetchLiquidityDistribution,
+  formatGroupedInteger,
   LIQUIDITY_PROTOCOLS,
   type LiquidityFormValues,
   type LiquidityProtocol,
   type LiquiditySide,
   type LiquidityTransactionRequest,
+  type TickLiquidityReader,
   validateLiquidityForm,
 } from "../../lib/liquidity"
 import {
@@ -49,6 +53,28 @@ export interface Token {
 }
 
 const CHAIN_ID = Number(import.meta.env.VITE_CHAIN_ID ?? "11155111")
+/**
+ * Minimal Uniswap V4 StateView surface for the mountain: per-tick
+ * `liquidityNet` probes around the active tick (same source the API
+ * chain-state reader uses server-side). Address is deployment config
+ * (`VITE_STATE_VIEW_ADDRESS`); unset/invalid → depth stays unavailable
+ * rather than fabricated.
+ */
+const STATE_VIEW_ABI = [
+  {
+    name: "getTickLiquidity",
+    type: "function",
+    stateMutability: "view",
+    inputs: [
+      { name: "poolId", type: "bytes32" },
+      { name: "tick", type: "int24" },
+    ],
+    outputs: [
+      { name: "liquidityGross", type: "uint128" },
+      { name: "liquidityNet", type: "int128" },
+    ],
+  },
+] as const
 const ERC20_ABI = [
   {
     name: "allowance",
@@ -85,19 +111,71 @@ export function LiquidityForm({ pool, token0, token1 }: LiquidityFormProps) {
   const chainId = useChainId()
   const { mutate: switchChain, isPending: isSwitchingChain } = useSwitchChain()
   const isWrongChain = isConnected && chainId !== CHAIN_ID
-  const [values, setValues] = useState<LiquidityFormValues>({
-    protocol: "v4",
-    tokenSide: "token0",
-    amount: "",
-    lowerTick: "-600",
-    upperTick: "600",
-    slippage: "0.5",
-    deadline: "1800",
+  // Default range is centered on the pool's current tick (±10 spacings,
+  // the old −600/+600 width at spacing 60) instead of assuming tick 0 —
+  // on a pool whose price sits far from tick 0 the old defaults were
+  // entirely out of the selector window.
+  const [values, setValues] = useState<LiquidityFormValues>(() => {
+    const spacing = Number.isSafeInteger(pool.tickSpacing) && pool.tickSpacing > 0 ? pool.tickSpacing : 1
+    const anchor = Math.floor(pool.currentTick / spacing) * spacing
+    return {
+      protocol: "v4",
+      tokenSide: "token0",
+      amount: "",
+      lowerTick: String(anchor - spacing * 10),
+      upperTick: String(anchor + spacing * 10),
+      slippage: "0.5",
+      deadline: "1800",
+    }
   })
   const [submitted, setSubmitted] = useState(false)
   const [request, setRequest] = useState<LiquidityTransactionRequest | null>(null)
   const [preparing, setPreparing] = useState(false)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
+  const [liquidityDistribution, setLiquidityDistribution] = useState<readonly number[] | null>(null)
+
+  // Real mountain depth: probe StateView liquidityNet across the selector
+  // window and walk it from the pool's active liquidity. Without a
+  // configured StateView address (or on any probe failure) the selector
+  // keeps its honest "unavailable" state — no fabricated bars.
+  useEffect(() => {
+    let cancelled = false
+    const stateViewAddress = import.meta.env.VITE_STATE_VIEW_ADDRESS as string | undefined
+    if (!publicClient || !stateViewAddress || !isAddress(stateViewAddress)) {
+      setLiquidityDistribution(null)
+      return
+    }
+    let activeLiquidity: bigint
+    try {
+      activeLiquidity = BigInt(pool.liquidity)
+    } catch {
+      setLiquidityDistribution(null)
+      return
+    }
+    const reader: TickLiquidityReader = {
+      readTickLiquidityNet: async (poolId, tick) => {
+        const [, liquidityNet] = await publicClient.readContract({
+          address: stateViewAddress,
+          abi: STATE_VIEW_ABI,
+          functionName: "getTickLiquidity",
+          args: [poolId as `0x${string}`, tick],
+        })
+        return liquidityNet
+      },
+    }
+    setLiquidityDistribution(null)
+    void fetchLiquidityDistribution(reader, {
+      poolId: pool.poolId,
+      currentTick: pool.currentTick,
+      tickSpacing: pool.tickSpacing,
+      activeLiquidity,
+    }).then((distribution) => {
+      if (!cancelled) setLiquidityDistribution(distribution)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [publicClient, pool.poolId, pool.currentTick, pool.tickSpacing, pool.liquidity])
 
   const validation = useMemo(() => validateLiquidityForm(values, pool.tickSpacing), [values, pool.tickSpacing])
   const errors = submitted ? validation.errors : {}
@@ -107,9 +185,10 @@ export function LiquidityForm({ pool, token0, token1 }: LiquidityFormProps) {
   const selectedDecimals = selectedToken?.decimals ?? null
   // Fee estimate does bigint parseUnits work; only recompute when its inputs change.
   const depositFee = useMemo(
-    () => deriveDepositFeeEstimate(values.amount, selectedDecimals),
-    [values.amount, selectedDecimals],
+    () => deriveDepositFeeEstimate(values.amount, selectedDecimals, values.protocol),
+    [values.amount, selectedDecimals, values.protocol],
   )
+  const isV3Path = values.protocol === "v3"
   const feeSymbolSuffix = selectedToken ? ` ${selectedToken.symbol}` : ""
 
   // Stable identity so the memoized RangeSelector doesn't re-render (and
@@ -223,7 +302,7 @@ export function LiquidityForm({ pool, token0, token1 }: LiquidityFormProps) {
       })
       setRequest({ ...nextRequest, execution: { status: "submitted", txHash } })
     } catch (error: unknown) {
-      setErrorMessage(error instanceof Error ? error.message : "Unable to prepare liquidity transaction")
+      setErrorMessage(describeLiquidityError(error))
     } finally {
       setPreparing(false)
     }
@@ -319,6 +398,9 @@ export function LiquidityForm({ pool, token0, token1 }: LiquidityFormProps) {
               lowerTick={parseTick(values.lowerTick, pool.currentTick - pool.tickSpacing * 10)}
               tickSpacing={pool.tickSpacing}
               upperTick={parseTick(values.upperTick, pool.currentTick + pool.tickSpacing * 10)}
+              {...(liquidityDistribution ? { liquidityDistribution } : {})}
+              {...(token0 ? { token0Decimals: token0.decimals } : {})}
+              {...(token1 ? { token1Decimals: token1.decimals } : {})}
               onChange={handleRangeChange}
             />
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -381,22 +463,37 @@ export function LiquidityForm({ pool, token0, token1 }: LiquidityFormProps) {
             </div>
             <div className="my-3 border-t border-base-300" aria-hidden="true" />
             <div className="flex justify-between gap-3">
-              <span>Protocol fee ({PROTOCOL_FEE_PERCENT_LABEL})</span>
+              <span>{isV3Path ? "Protocol fee (v3 path)" : `Protocol fee (${PROTOCOL_FEE_PERCENT_LABEL})`}</span>
               <span className="font-mono text-base-content">
-                {depositFee ? `${depositFee.fee}${feeSymbolSuffix}` : `${PROTOCOL_FEE_PERCENT_LABEL} of deposit`}
+                {isV3Path
+                  ? "0 — no entry fee taken"
+                  : depositFee
+                    ? `${depositFee.fee}${feeSymbolSuffix}`
+                    : `${PROTOCOL_FEE_PERCENT_LABEL} of deposit`}
               </span>
             </div>
             <div className="mt-2 flex justify-between gap-3">
-              <span>Deposit after fee (estimated)</span>
+              <span>{isV3Path ? "Deposit (full amount)" : "Deposit after fee (estimated)"}</span>
               <span className="font-mono text-base-content">
-                {depositFee ? `${depositFee.net}${feeSymbolSuffix}` : "Sized from your input"}
+                {depositFee
+                  ? `${depositFee.net}${feeSymbolSuffix}`
+                  : isV3Path
+                    ? "Full amount"
+                    : "Sized from your input"}
               </span>
             </div>
-            <p className="mt-3">
-              The immutable {PROTOCOL_FEE_PERCENT_LABEL} entry fee is taken from the deposit before the position is
-              minted and sent to the treasury. Pool LP swap fees still accrue to LPs; swaps, rebalance, and TP/SL are
-              protocol-fee-free.
-            </p>
+            {isV3Path ? (
+              <p className="mt-3">
+                The v3 path takes no protocol entry fee — the full deposit funds the position. The{" "}
+                {PROTOCOL_FEE_PERCENT_LABEL} entry fee applies only to deposits through the v4 router. Pool LP swap fees
+                are separate and accrue to LPs.
+              </p>
+            ) : (
+              <p className="mt-3">
+                The immutable {PROTOCOL_FEE_PERCENT_LABEL} entry fee is taken from the deposit before the position is
+                minted and sent to the treasury. Pool LP swap fees still accrue to LPs.
+              </p>
+            )}
           </div>
 
           {isWrongChain ? (
@@ -454,8 +551,8 @@ export function LiquidityForm({ pool, token0, token1 }: LiquidityFormProps) {
             <span className="font-mono text-xs">{pool.currentTick}</span>
           </div>
           <div className="flex justify-between">
-            <span className="text-base-content/60">Liquidity</span>
-            <span className="font-mono text-xs">{pool.liquidity.slice(0, 10)}…</span>
+            <span className="text-base-content/60">Active liquidity</span>
+            <span className="break-all text-right font-mono text-xs">{formatGroupedInteger(pool.liquidity)}</span>
           </div>
         </div>
       </CardBody>
@@ -478,10 +575,27 @@ interface DepositFeeEstimate {
  * the fee is split from the GROSS input (calldata keeps the gross amount);
  * the NET remainder is what actually gets deposited. Bigint-exact when
  * decimals are known, decimal display estimate otherwise (mid-keystroke).
+ * The v3 path takes no entry fee (AetherV3ZapExecutor charges none), so its
+ * estimate is a zero fee over the full amount — promising the v4 treasury
+ * fee there would misstate both the charge and the deposit size.
  */
-function deriveDepositFeeEstimate(amount: string, decimals: number | null): DepositFeeEstimate | null {
+function deriveDepositFeeEstimate(
+  amount: string,
+  decimals: number | null,
+  protocol: LiquidityProtocol,
+): DepositFeeEstimate | null {
   const numeric = Number(amount)
   if (!Number.isFinite(numeric) || numeric <= 0) return null
+  if (protocol === "v3") {
+    if (decimals !== null) {
+      try {
+        return { fee: "0", net: formatProtocolFeeAmount(parseUnits(amount.trim(), decimals), decimals) }
+      } catch {
+        // Partial input like "12." — fall through to the display value.
+      }
+    }
+    return { fee: "0", net: String(numeric) }
+  }
   if (decimals !== null) {
     try {
       const { fee, amountAfterFee } = computeProtocolFee(parseUnits(amount.trim(), decimals))

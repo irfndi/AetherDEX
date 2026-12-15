@@ -88,6 +88,9 @@ export function computeProtocolFeeDisplay(amount: number): ProtocolFeeComputed<n
 export function formatProtocolFeeAmount(rawAmount: bigint, decimals: number): string {
   const formatted = formatUnits(rawAmount, decimals)
   if (formatted === "0") return "0"
+  // Only trim fraction zeros: applying the regex to a bare integer eats
+  // significant trailing zeros ("10" → "1", "100" → "1").
+  if (!formatted.includes(".")) return formatted
   const trimmed = formatted.replace(/\.?0+$/, "")
   return trimmed.endsWith(".") ? `${trimmed}0` : trimmed
 }
