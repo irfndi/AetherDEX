@@ -6,7 +6,7 @@
  */
 
 import { randomBytes } from "node:crypto"
-import { Effect } from "effect"
+import { Data, Effect } from "effect"
 import { SiweMessage, type SiweMessage as SiweMessageObj } from "siwe"
 import { verifyMessage } from "viem"
 import { KVCacheService, type SessionEntry } from "../services/kv"
@@ -16,7 +16,15 @@ import { KVCacheService, type SessionEntry } from "../services/kv"
  * nonce, domain/URI/chain mismatch, malformed message. Route handlers map
  * these to 401; any other failure (KV/DO/parse) is a server error → 500.
  */
-export class VerificationError extends Error {}
+export class VerificationError extends Data.TaggedError("VerificationError")<{
+  readonly message: string
+}> {}
+
+/** Server-side SIWE failure (nonce store, signature backend) — routes map to 500. */
+export class SiweServerError extends Data.TaggedError("SiweServerError")<{
+  readonly message: string
+  readonly cause?: unknown
+}> {}
 
 export interface NonceResponse {
   nonce: string
@@ -55,9 +63,9 @@ export function issueNonce(nonceNamespace: DurableObjectNamespace): Effect.Effec
           method: "POST",
           body: JSON.stringify({ nonce, expiresAt }),
         }),
-      catch: () => new Error("Nonce issuance failed"),
+      catch: (cause) => new SiweServerError({ message: "Nonce issuance failed", cause }),
     })
-    if (!response.ok) return yield* Effect.fail(new Error("Nonce issuance failed"))
+    if (!response.ok) return yield* Effect.fail(new SiweServerError({ message: "Nonce issuance failed" }))
 
     return {
       nonce,
@@ -74,18 +82,16 @@ export function verifyAndCreateSession(
   config: SiweVerificationConfig,
 ): Effect.Effect<AuthSessionToken, Error, KVCacheService> {
   return Effect.gen(function* () {
-    let siweParsed: SiweMessageObj
-    try {
-      siweParsed = new SiweMessage(request.message)
-    } catch {
-      return yield* Effect.fail(new VerificationError("Invalid SIWE message format"))
-    }
+    const siweParsed: SiweMessageObj = yield* Effect.try({
+      try: () => new SiweMessage(request.message),
+      catch: () => new VerificationError({ message: "Invalid SIWE message format" }),
+    })
 
     if (siweParsed.domain !== config.domain || siweParsed.uri !== config.uri) {
-      return yield* Effect.fail(new VerificationError("SIWE domain or URI mismatch"))
+      return yield* Effect.fail(new VerificationError({ message: "SIWE domain or URI mismatch" }))
     }
     if (siweParsed.chainId !== config.chainId) {
-      return yield* Effect.fail(new VerificationError("SIWE chain mismatch"))
+      return yield* Effect.fail(new VerificationError({ message: "SIWE chain mismatch" }))
     }
     const now = Date.now()
     const parsedIssuedAt = Date.parse(siweParsed.issuedAt ?? "")
@@ -96,13 +102,13 @@ export function verifyAndCreateSession(
       parsedIssuedAt < now - 5 * 60 * 1000 ||
       parsedIssuedAt > now + 5 * 60 * 1000
     ) {
-      return yield* Effect.fail(new VerificationError("SIWE issued-at time is invalid"))
+      return yield* Effect.fail(new VerificationError({ message: "SIWE issued-at time is invalid" }))
     }
     if (Number.isFinite(expirationTime) && expirationTime <= now) {
-      return yield* Effect.fail(new VerificationError("SIWE message expired"))
+      return yield* Effect.fail(new VerificationError({ message: "SIWE message expired" }))
     }
     if (Number.isFinite(notBefore) && notBefore > now) {
-      return yield* Effect.fail(new VerificationError("SIWE message is not yet valid"))
+      return yield* Effect.fail(new VerificationError({ message: "SIWE message is not yet valid" }))
     }
 
     const valid = yield* Effect.tryPromise({
@@ -112,11 +118,11 @@ export function verifyAndCreateSession(
           message: request.message,
           signature: request.signature as `0x${string}`,
         }),
-      catch: () => new Error("Signature verification failed"),
+      catch: (cause) => new SiweServerError({ message: "Signature verification failed", cause }),
     })
 
     if (!valid) {
-      return yield* Effect.fail(new VerificationError("Invalid signature"))
+      return yield* Effect.fail(new VerificationError({ message: "Invalid signature" }))
     }
 
     const consumed = yield* Effect.tryPromise({
@@ -128,9 +134,9 @@ export function verifyAndCreateSession(
         const result = (await response.json()) as { readonly consumed?: boolean }
         return result.consumed === true
       },
-      catch: () => new Error("Nonce consumption failed"),
+      catch: (cause) => new SiweServerError({ message: "Nonce consumption failed", cause }),
     })
-    if (!consumed) return yield* Effect.fail(new VerificationError("Invalid or expired nonce"))
+    if (!consumed) return yield* Effect.fail(new VerificationError({ message: "Invalid or expired nonce" }))
 
     const token = randomBytes(32).toString("hex")
     const issuedAt = Date.now()

@@ -39,8 +39,12 @@
   "linter": {
     "enabled": true,
     "rules": {
-      "correctness": { "noUnusedVariables": "error", "useExhaustiveDependencies": "error" },
-      "style": { "useImportType": "error", "useNodejsImportProtocol": "error" },
+      "correctness": {
+        "noUnusedVariables": "error",
+        "noUnusedImports": "error",
+        "useExhaustiveDependencies": "error"
+      },
+      "style": { "useImportType": "error", "useNodejsImportProtocol": "error", "noNonNullAssertion": "error" },
       "suspicious": { "noExplicitAny": "error", "noUnknownAtRules": "off" },
       "complexity": { "noBannedTypes": "error", "useOptionalChain": "off" }
     }

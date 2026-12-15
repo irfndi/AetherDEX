@@ -36,9 +36,13 @@ export async function readV3PositionState(input: {
   readonly chainId: number
   readonly tokenId: string
 }): Promise<{ readonly owner: Address; readonly liquidity: bigint }> {
+  // Fresh client per call (as before): a reused viem client may serve a
+  // cached eth_blockNumber, which would weaken the block pin below.
   const client = createPublicClient({ transport: http(input.rpcUrl) })
-  if ((await client.getChainId()) !== input.chainId) throw new Error("V3 RPC chain mismatch")
-  const blockNumber = await client.getBlockNumber()
+  // Chain check and block pin are independent probes — fire them together
+  // instead of serializing two round trips before the contract reads.
+  const [rpcChainId, blockNumber] = await Promise.all([client.getChainId(), client.getBlockNumber()])
+  if (rpcChainId !== input.chainId) throw new Error("V3 RPC chain mismatch")
   const [owner, position] = await Promise.all([
     client.readContract({
       address: input.managerAddress,

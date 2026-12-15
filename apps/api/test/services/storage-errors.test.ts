@@ -1,5 +1,5 @@
 import { Effect, Layer } from "effect"
-import { SqlClient } from "effect/unstable/sql"
+import { SqlClient } from "effect/sql"
 import { describe, expect, it } from "vitest"
 import { PoolReadError, PoolService, PoolServiceLive } from "../../src/services/pool.service"
 import {

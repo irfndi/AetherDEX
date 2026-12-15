@@ -7,6 +7,7 @@ import { Effect, Layer } from "effect"
 import { Hono } from "hono"
 import { makeDbLayer } from "../db/client"
 import { parseChainId, parseNonNegativeInteger } from "../lib/chain-id"
+import { compactPoolList, wantsCompact } from "../lib/compact"
 import { runEffect } from "../lib/effect-bridge"
 import { type PoolQueryOptions, PoolService, PoolServiceLive } from "../services/pool.service"
 
@@ -73,6 +74,8 @@ pools.get("/", async (c) => {
       return yield* poolService.listPools(options)
     })
     const poolList = await runEffect(program.pipe(Effect.provide(poolLayer(c.env.DB))))
+    // BR compact v1 (opt-in): tuple rows + hoisted chainId; default stays schema-shaped.
+    if (wantsCompact(c)) return c.json(compactPoolList(poolList, chainId))
     return c.json({ pools: poolList, count: poolList.length })
   } catch (err) {
     console.error("[pools] listPools failed:", err)

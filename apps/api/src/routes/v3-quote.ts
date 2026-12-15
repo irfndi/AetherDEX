@@ -1,6 +1,7 @@
 import { Effect, Layer } from "effect"
 import { Hono } from "hono"
 import type { AuthVariables } from "../auth/middleware"
+import { stripZeroProtocolFee, wantsCompact } from "../lib/compact"
 import { runEffect } from "../lib/effect-bridge"
 import { ZERO_PROTOCOL_FEE_BREAKDOWN } from "../lib/protocol-fee"
 import { rateLimit } from "../middleware/rate-limit"
@@ -66,7 +67,8 @@ v3Quote.get("/v3/quote", rateLimit(), async (c) => {
   const cacheKey = `${tokenIn}|${tokenOut}|${amountInRaw}|${feeRaw}|${slippage}`
   const cached = quoteCache.get(cacheKey)
   if (cached && cached.expiresAt > Date.now()) {
-    return c.json(cached.body)
+    // BR compact: cached body keeps the full breakdown; strip per-request when asked.
+    return c.json(wantsCompact(c) ? stripZeroProtocolFee(cached.body as { protocolFee?: unknown }) : cached.body)
   }
 
   try {
@@ -96,7 +98,7 @@ v3Quote.get("/v3/quote", rateLimit(), async (c) => {
       protocolFee: ZERO_PROTOCOL_FEE_BREAKDOWN,
     }
     quoteCache.set(cacheKey, { expiresAt: Date.now() + QUOTE_CACHE_TTL_MS, body })
-    return c.json(body)
+    return c.json(wantsCompact(c) ? stripZeroProtocolFee(body) : body)
   } catch (error) {
     console.error("[v3-quote] quote failed:", error)
     const reason = error instanceof V3QuoteError ? error.reason : "rpc_error"

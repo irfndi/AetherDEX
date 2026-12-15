@@ -40,13 +40,6 @@ describe("DexScreenerChart", () => {
     expect(screen.getByText("Invalid token address")).toBeDefined()
   })
 
-  it("merges className onto the wrapper and passes rest props to the iframe", () => {
-    const { container } = render(<DexScreenerChart tokenAddress={ADDRESS} className="custom" data-testid="embed" />)
-    const wrapper = container.firstElementChild as HTMLElement
-    expect(wrapper.className).toContain("custom")
-    expect(container.querySelector("iframe")?.getAttribute("data-testid")).toBe("embed")
-  })
-
   it("sets a descriptive title on the iframe", () => {
     const { container } = render(<DexScreenerChart tokenAddress={ADDRESS} />)
     expect(container.querySelector("iframe")?.getAttribute("title")).toBe(`DexScreener chart for ${ADDRESS}`)

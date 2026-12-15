@@ -1,8 +1,16 @@
 import { Context, Data, Effect, Layer } from "effect"
-import { SqlClient } from "effect/unstable/sql"
+import { SqlClient } from "effect/sql"
 import { createPublicClient, http, type PublicClient } from "viem"
-import { getPoolById, insertLiquidityEvent, recordSwap, setIndexerCursor, upsertPool, upsertUser } from "../db/queries"
-import type { Pool } from "../db/schema"
+import {
+  getPoolById,
+  insertLiquidityEvent,
+  type RecordSwapInput,
+  recordSwap,
+  setIndexerCursor,
+  upsertPool,
+  upsertUser,
+} from "../db/queries"
+import type { LiquidityEvent, Pool } from "../db/schema"
 import { parseV4PoolManagerLog, toRawLog, type V4PoolManagerEvent, type V4SwapEvent } from "./indexer-events"
 import type { RawLog, V3LiquidityEvent } from "./v3-liquidity-events"
 import { parseV3LiquidityLog } from "./v3-liquidity-events"
@@ -177,24 +185,30 @@ const makeIndexerService = (chains: readonly IndexerChainConfig[]) =>
         return new Map(fetched)
       })
 
-    const persistV3 = (chainId: number, event: V3LiquidityEvent, blockTimestamp: number) =>
-      insertLiquidityEvent({
-        chainId,
-        protocol: event.protocol,
-        eventType: event.eventType,
-        txHash: event.txHash,
-        logIndex: event.logIndex,
-        blockNumber: event.blockNumber,
-        blockTimestamp,
-        poolId: event.poolId,
-        tokenId: event.tokenId,
-        ownerAddress: event.ownerAddress,
-        tickLower: event.tickLower,
-        tickUpper: event.tickUpper,
-        liquidityDelta: event.liquidityDelta,
-        amount0: event.amount0,
-        amount1: event.amount1,
-      })
+    type PoolUpsertInput = Omit<Pool, "createdAt" | "updatedAt">
+    type LiquidityInsertInput = Omit<LiquidityEvent, "id" | "createdAt">
+
+    const v3LiquidityInsert = (
+      chainId: number,
+      event: V3LiquidityEvent,
+      blockTimestamp: number,
+    ): LiquidityInsertInput => ({
+      chainId,
+      protocol: event.protocol,
+      eventType: event.eventType,
+      txHash: event.txHash,
+      logIndex: event.logIndex,
+      blockNumber: event.blockNumber,
+      blockTimestamp,
+      poolId: event.poolId,
+      tokenId: event.tokenId,
+      ownerAddress: event.ownerAddress,
+      tickLower: event.tickLower,
+      tickUpper: event.tickUpper,
+      liquidityDelta: event.liquidityDelta,
+      amount0: event.amount0,
+      amount1: event.amount1,
+    })
 
     const swapSides = (event: V4SwapEvent, pool: Pool | null) => {
       // amount0 > 0 => currency0 flows INTO the pool: trader spends currency0.
@@ -217,108 +231,23 @@ const makeIndexerService = (chains: readonly IndexerChainConfig[]) =>
       return { tokenIn: null, tokenOut: null, amountIn: null, amountOut: null }
     }
 
-    const persistV4 = (chainId: number, event: V4PoolManagerEvent, blockTimestamp: number) =>
-      Effect.gen(function* () {
-        switch (event.kind) {
-          case "initialize":
-            yield* upsertPool({
-              chainId,
-              poolId: event.poolId,
-              token0Address: event.currency0,
-              token1Address: event.currency1,
-              fee: event.fee,
-              tickSpacing: event.tickSpacing,
-              hookAddress: event.hooks,
-              sqrtPriceX96: event.sqrtPriceX96,
-              currentTick: event.tick,
-              liquidity: "0",
-              tvlUsd: 0,
-              volume24hUsd: 0,
-              fees24hUsd: 0,
-              isActive: true,
-            })
-            return
-          case "swap": {
-            const pool = yield* getPoolById(event.poolId, chainId)
-            if (pool === null) {
-              // The pool row only exists if its Initialize was indexed. A missing row
-              // means the Initialize predates this index window; the Swap event carries
-              // no currency addresses, so the pool cannot be reconstructed and silently
-              // persisting poolId = null records unlinkable, unrecoverable rows (a
-              // later backfill cannot repair them because the swaps are conflict-guarded
-              // once written). Fail loudly so the operator backfills the deployment
-              // range (indexRange / genesisBlock) and the cursor stays put to retry.
-              return yield* Effect.fail(
-                new IndexerError({
-                  reason: `Swap references unknown pool ${event.poolId} (its Initialize predates the index window) — set genesisBlock before pool deployment or indexRange the deployment block range so the pool row exists before swaps are recorded`,
-                  chainId,
-                }),
-              )
-            }
-            yield* upsertPool({
-              chainId: pool.chainId,
-              poolId: pool.poolId,
-              token0Address: pool.token0Address,
-              token1Address: pool.token1Address,
-              fee: pool.fee,
-              tickSpacing: pool.tickSpacing,
-              hookAddress: pool.hookAddress,
-              sqrtPriceX96: event.sqrtPriceX96,
-              currentTick: event.tick,
-              liquidity: event.liquidity,
-              tvlUsd: pool.tvlUsd,
-              volume24hUsd: pool.volume24hUsd,
-              fees24hUsd: pool.fees24hUsd,
-              isActive: pool.isActive,
-            })
-            // D1 enforces FKs: the swap's user must exist, and pool_id may only
-            // reference a persisted pool (a swap indexed before its Initialize).
-            yield* upsertUser(event.sender)
-            yield* recordSwap({
-              chainId,
-              txHash: event.txHash,
-              userAddress: event.sender,
-              poolId: event.poolId,
-              ...swapSides(event, pool),
-              amountUsd: null,
-              blockNumber: event.blockNumber,
-              blockTimestamp,
-            })
-            return
-          }
-          case "modify_liquidity":
-            yield* insertLiquidityEvent({
-              chainId,
-              protocol: "v4",
-              eventType: event.liquidityDelta >= 0n ? "increase" : "decrease",
-              txHash: event.txHash,
-              logIndex: event.logIndex,
-              blockNumber: event.blockNumber,
-              blockTimestamp,
-              poolId: event.poolId,
-              tokenId: null,
-              ownerAddress: event.sender,
-              tickLower: event.tickLower,
-              tickUpper: event.tickUpper,
-              liquidityDelta: event.liquidityDelta.toString(),
-              amount0: null,
-              amount1: null,
-            })
-            return
-        }
-      })
-
-    const persistEvent = (chainId: number, item: ParsedIndexerEvent, timestampByBlock: Map<number, number>) => {
-      const blockTimestamp = timestampByBlock.get(item.block) ?? 0
-      return item.kind === "v3"
-        ? persistV3(chainId, item.event, blockTimestamp)
-        : persistV4(chainId, item.event, blockTimestamp)
-    }
-
     /**
      * Decode every relevant log in the batch and write it to D1 using the
      * conflict-guarded queries (ON CONFLICT ... DO NOTHING / DO UPDATE), so a
      * batch that overlaps a previously indexed range never duplicates rows.
+     *
+     * Writes are planned in log order, then executed in two phases:
+     * 1. Resolve in memory — pool rows are SELECTed once per distinct pool
+     *    (pools initialized in this batch synthesize their row), pool upserts
+     *    coalesce to the LAST state per pool, user upserts dedupe per sender.
+     *    A swap-heavy batch therefore costs ~1 pool SELECT + 1 pool upsert +
+     *    1 user upsert per sender + 1 insert per swap, instead of 4 statements
+     *    per swap (SELECT + pool upsert + user upsert + insert). Nothing is
+     *    written in this phase, so an unknown-pool swap fails the batch before
+     *    any row lands.
+     * 2. Execute with bounded concurrency: pools + users first (FK targets),
+     *    then swap/liquidity rows — all independent, all idempotent, so a
+     *    failure leaves the cursor unadvanced and the retry converges.
      */
     const persistBatch = (
       chainId: number,
@@ -338,9 +267,128 @@ const makeIndexerService = (chains: readonly IndexerChainConfig[]) =>
         const client = yield* getClient(chainId)
         const timestampByBlock = yield* loadTimestamps(chainId, client, uniqueBlocks)
 
+        const poolById = new Map<string, Pool | null>()
+        const pendingPools = new Map<string, PoolUpsertInput>()
+        const pendingUsers = new Set<string>()
+        const swaps: RecordSwapInput[] = []
+        const liquidityInserts: LiquidityInsertInput[] = []
+
         for (const item of parsed) {
-          yield* persistEvent(chainId, item, timestampByBlock)
+          const blockTimestamp = timestampByBlock.get(item.block) ?? 0
+          if (item.kind === "v3") {
+            liquidityInserts.push(v3LiquidityInsert(chainId, item.event, blockTimestamp))
+            continue
+          }
+          const event = item.event
+          switch (event.kind) {
+            case "initialize": {
+              const input: PoolUpsertInput = {
+                chainId,
+                poolId: event.poolId,
+                token0Address: event.currency0,
+                token1Address: event.currency1,
+                fee: event.fee,
+                tickSpacing: event.tickSpacing,
+                hookAddress: event.hooks,
+                sqrtPriceX96: event.sqrtPriceX96,
+                currentTick: event.tick,
+                liquidity: "0",
+                tvlUsd: 0,
+                volume24hUsd: 0,
+                fees24hUsd: 0,
+                isActive: true,
+              }
+              pendingPools.set(event.poolId, input)
+              poolById.set(event.poolId, { ...input, createdAt: 0, updatedAt: 0 })
+              break
+            }
+            case "swap": {
+              let pool = poolById.get(event.poolId)
+              if (pool === undefined) {
+                pool = yield* getPoolById(event.poolId, chainId)
+                poolById.set(event.poolId, pool)
+              }
+              if (pool === null) {
+                // The pool row only exists if its Initialize was indexed. A missing row
+                // means the Initialize predates this index window; the Swap event carries
+                // no currency addresses, so the pool cannot be reconstructed and silently
+                // persisting poolId = null records unlinkable, unrecoverable rows (a
+                // later backfill cannot repair them because the swaps are conflict-guarded
+                // once written). Fail loudly so the operator backfills the deployment
+                // range (indexRange / genesisBlock) and the cursor stays put to retry.
+                return yield* Effect.fail(
+                  new IndexerError({
+                    reason: `Swap references unknown pool ${event.poolId} (its Initialize predates the index window) — set genesisBlock before pool deployment or indexRange the deployment block range so the pool row exists before swaps are recorded`,
+                    chainId,
+                  }),
+                )
+              }
+              pendingPools.set(event.poolId, {
+                chainId: pool.chainId,
+                poolId: pool.poolId,
+                token0Address: pool.token0Address,
+                token1Address: pool.token1Address,
+                fee: pool.fee,
+                tickSpacing: pool.tickSpacing,
+                hookAddress: pool.hookAddress,
+                sqrtPriceX96: event.sqrtPriceX96,
+                currentTick: event.tick,
+                liquidity: event.liquidity,
+                tvlUsd: pool.tvlUsd,
+                volume24hUsd: pool.volume24hUsd,
+                fees24hUsd: pool.fees24hUsd,
+                isActive: pool.isActive,
+              })
+              // D1 enforces FKs: the swap's user must exist, and pool_id may only
+              // reference a persisted pool (a swap indexed before its Initialize).
+              pendingUsers.add(event.sender)
+              swaps.push({
+                chainId,
+                txHash: event.txHash,
+                userAddress: event.sender,
+                poolId: event.poolId,
+                ...swapSides(event, pool),
+                amountUsd: null,
+                blockNumber: event.blockNumber,
+                blockTimestamp,
+              })
+              break
+            }
+            case "modify_liquidity":
+              liquidityInserts.push({
+                chainId,
+                protocol: "v4",
+                eventType: event.liquidityDelta >= 0n ? "increase" : "decrease",
+                txHash: event.txHash,
+                logIndex: event.logIndex,
+                blockNumber: event.blockNumber,
+                blockTimestamp,
+                poolId: event.poolId,
+                tokenId: null,
+                ownerAddress: event.sender,
+                tickLower: event.tickLower,
+                tickUpper: event.tickUpper,
+                liquidityDelta: event.liquidityDelta.toString(),
+                amount0: null,
+                amount1: null,
+              })
+              break
+          }
         }
+
+        yield* Effect.forEach([...pendingPools.values()], (pool) => upsertPool(pool), {
+          concurrency: 8,
+          discard: true,
+        })
+        yield* Effect.forEach([...pendingUsers], (address) => upsertUser(address), {
+          concurrency: 8,
+          discard: true,
+        })
+        yield* Effect.forEach(swaps, (swap) => recordSwap(swap), { concurrency: 8, discard: true })
+        yield* Effect.forEach(liquidityInserts, (insert) => insertLiquidityEvent(insert), {
+          concurrency: 8,
+          discard: true,
+        })
         return parsed.length
       }).pipe(
         Effect.provideService(SqlClient.SqlClient, sql),
@@ -428,13 +476,16 @@ const makeIndexerService = (chains: readonly IndexerChainConfig[]) =>
       })
 
     const indexChain = (chainId: number) =>
+      // Sources are independent (own cursor + contract set): run their RPC
+      // scans and D1 writes concurrently instead of serializing three ticks.
+      // Per-source cursors keep a partial failure retry-safe exactly as before.
       Effect.gen(function* () {
         const sources: readonly IndexerSource[] = ["v3_position_manager", "v3_pool", "v4_pool_manager"]
-        const results: IndexResult[] = []
-        for (const source of sources) {
-          results.push(yield* indexBatch(chainId, source))
-        }
-        return results as readonly IndexResult[]
+        const results = yield* Effect.all(
+          sources.map((source) => indexBatch(chainId, source)),
+          { concurrency: sources.length },
+        )
+        return [...results] as readonly IndexResult[]
       })
 
     return { indexBatch, indexChain, indexRange, getCursor }
