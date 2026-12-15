@@ -68,6 +68,25 @@ library ProtocolFee {
 ///      user-provided input to the immutable {treasury}. The router never retains fee
 ///      balances and exposes NO admin surface to mutate the fee rate or the treasury.
 ///      Swaps, removeLiquidity, rebalance, and TP/SL execution remain fee-free.
+///
+///      Position identity / salt model: the caller-supplied
+///      `ModifyLiquidityParams.salt` is a *caller salt*, not the PoolManager
+///      salt. The router namespaces it by the depositing owner —
+///      effectiveSalt = keccak256(abi.encode(owner, callerSalt)) — and keys its
+///      ownership ledger by keccak256(abi.encode(poolId, owner, tickLower,
+///      tickUpper, callerSalt)). Two owners may therefore use the same caller
+///      salt (the web builder always encodes bytes32(0)) for the same
+///      pool+range without colliding, in either the ledger or the underlying
+///      PoolManager position. A repeat deposit by the same owner with the same
+///      caller salt and range tops up that one position (ledger liquidity
+///      accumulates; the fee is charged per deposit). To hold two distinct
+///      router positions in the same pool+range, the owner must use distinct
+///      caller salts. removeLiquidity takes the ORIGINAL caller salt (never
+///      the effective salt) and re-derives both ids from msg.sender.
+///      Positions remain router-ledger positions (the PoolManager position is
+///      owned by this contract; the ledger entry is non-transferable) — this
+///      hardening fixes attribution/collision, it does not convert the router
+///      path into NFT custody (see AetherPositionManager for that path).
 contract AetherRouter is IUnlockCallback, Ownable, ReentrancyGuard {
     using SafeERC20 for IERC20;
     using CurrencyLibrary for Currency;
@@ -100,6 +119,8 @@ contract AetherRouter is IUnlockCallback, Ownable, ReentrancyGuard {
     // ── Immutables ────────────────────────────────────────────────────────────
     IPoolManager public immutable poolManager;
     IAetherFactory public immutable factory;
+    // Ledger keys are owner-bound position ids (see getPositionId); the stored
+    // owner value is retained for removal authorization and indexer reads.
     mapping(bytes32 positionId => address owner) public positionOwner;
     mapping(bytes32 positionId => uint256 liquidity) public positionLiquidity;
 
@@ -149,6 +170,13 @@ contract AetherRouter is IUnlockCallback, Ownable, ReentrancyGuard {
     /// @notice Emitted when the flat protocol entry fee is transferred to the treasury
     ///         on a liquidity deposit (one event per charged input token)
     event ProtocolFeeCharged(address indexed token, uint256 amount, address indexed treasury);
+
+    /// @notice Emitted once, when a new router-ledger position is created
+    /// @dev `effectiveSalt` is the salt presented to the PoolManager (see the
+    ///      contract-level salt model); indexers keying off PoolManager
+    ///      ModifyLiquidity events should join on it, not on the caller salt.
+    ///      Top-up deposits into an existing position do not re-emit this event.
+    event PositionOpened(address indexed owner, bytes32 indexed positionId, bytes32 effectiveSalt);
 
     // ── Constructor ───────────────────────────────────────────────────────────
 
@@ -280,8 +308,16 @@ contract AetherRouter is IUnlockCallback, Ownable, ReentrancyGuard {
         if (block.timestamp > deadline) revert Errors.DeadlineExpired();
         if (params.liquidityDelta <= 0) revert Errors.InvalidLiquidityDelta();
 
-        bytes32 positionId = _positionId(poolKey, params);
-        if (positionOwner[positionId] != address(0)) revert Errors.PositionAlreadyOwned();
+        bytes32 positionId = _positionId(msg.sender, poolKey, params);
+        address existingOwner = positionOwner[positionId];
+        // The ledger key binds the owner, so an existing entry under this key
+        // can only belong to msg.sender (or collide) — anything else is a
+        // mis-attribution attempt and must revert before any funds move.
+        if (existingOwner != address(0) && existingOwner != msg.sender) revert Errors.PositionAlreadyOwned();
+        bool isNewPosition = existingOwner == address(0);
+        bytes32 effectiveSalt = _effectiveSalt(msg.sender, params.salt);
+        ModifyLiquidityParams memory effectiveParams = params;
+        effectiveParams.salt = effectiveSalt;
 
         address token0 = Currency.unwrap(poolKey.currency0);
         address token1 = Currency.unwrap(poolKey.currency1);
@@ -296,12 +332,15 @@ contract AetherRouter is IUnlockCallback, Ownable, ReentrancyGuard {
         uint256 netAmount1 = _chargeEntryFee(token1, amount1Max);
 
         // Unlock PoolManager
-        bytes memory result =
-            poolManager.unlock(abi.encode(Action.ADD_LIQUIDITY, abi.encode(poolKey, params, netAmount0, netAmount1)));
+        bytes memory result = poolManager.unlock(
+            abi.encode(Action.ADD_LIQUIDITY, abi.encode(poolKey, effectiveParams, netAmount0, netAmount1))
+        );
 
         delta = abi.decode(result, (BalanceDelta));
         positionOwner[positionId] = msg.sender;
-        positionLiquidity[positionId] = uint256(params.liquidityDelta);
+        // Top-up semantics: a repeat deposit under the same owner-scoped key
+        // accumulates into the one tracked position (fee still per-deposit).
+        positionLiquidity[positionId] += uint256(params.liquidityDelta);
 
         // Refund unused NET tokens to user (the entry fee already left for the treasury,
         // so the router never retains fee balances; settlement inside the callback reverts
@@ -316,12 +355,16 @@ contract AetherRouter is IUnlockCallback, Ownable, ReentrancyGuard {
         }
 
         emit LiquidityAdded(msg.sender, PoolId.unwrap(poolKey.toId()), used0, used1);
+        if (isNewPosition) emit PositionOpened(msg.sender, positionId, effectiveSalt);
     }
 
     /// @notice Deposit one token, swap part of it, and add concentrated liquidity atomically.
     /// @dev Charges the flat protocol entry fee on the gross `amountIn` BEFORE the swap/mint;
     ///      the net amount funds the swap + liquidity, so `swapAmountIn` must fit within the
-    ///      post-fee deposit. Positions are protected by the router ownership ledger until
+    ///      post-fee deposit. The caller salt in `liquidityParams` is namespaced by
+    ///      msg.sender exactly as in addLiquidity (shared ledger namespace: a repeat
+    ///      zap with the same caller salt + range tops up the same position).
+    ///      Positions are protected by the router ownership ledger until
     ///      native V4 PositionManager integration.
     function addLiquiditySingleSided(SingleSidedLiquidityParams calldata params)
         external
@@ -336,8 +379,13 @@ contract AetherRouter is IUnlockCallback, Ownable, ReentrancyGuard {
             revert Errors.UnsupportedNativeCurrency();
         }
 
-        bytes32 positionId = _positionId(params.poolKey, params.liquidityParams);
-        if (positionOwner[positionId] != address(0)) revert Errors.PositionAlreadyOwned();
+        bytes32 positionId = _positionId(msg.sender, params.poolKey, params.liquidityParams);
+        address existingOwner = positionOwner[positionId];
+        if (existingOwner != address(0) && existingOwner != msg.sender) revert Errors.PositionAlreadyOwned();
+        bool isNewPosition = existingOwner == address(0);
+        bytes32 effectiveSalt = _effectiveSalt(msg.sender, params.liquidityParams.salt);
+        SingleSidedLiquidityParams memory effectiveParams = params;
+        effectiveParams.liquidityParams.salt = effectiveSalt;
 
         address tokenIn = Currency.unwrap(params.zeroForOne ? params.poolKey.currency0 : params.poolKey.currency1);
         uint256 balance0Before = IERC20(Currency.unwrap(params.poolKey.currency0)).balanceOf(address(this));
@@ -350,7 +398,7 @@ contract AetherRouter is IUnlockCallback, Ownable, ReentrancyGuard {
         if (params.swapAmountIn > netAmountIn) revert Errors.InvalidAmount();
 
         bytes memory result = poolManager.unlock(
-            abi.encode(Action.ADD_LIQUIDITY_SINGLE_SIDED, abi.encode(params, balance0Before, balance1Before))
+            abi.encode(Action.ADD_LIQUIDITY_SINGLE_SIDED, abi.encode(effectiveParams, balance0Before, balance1Before))
         );
         (delta, amountOut) = abi.decode(result, (BalanceDelta, uint256));
         if (amountOut < params.minSwapAmountOut) {
@@ -367,15 +415,20 @@ contract AetherRouter is IUnlockCallback, Ownable, ReentrancyGuard {
         }
 
         positionOwner[positionId] = msg.sender;
-        positionLiquidity[positionId] = uint256(params.liquidityParams.liquidityDelta);
+        positionLiquidity[positionId] += uint256(params.liquidityParams.liquidityDelta);
         _refundSingleSidedDust(params.poolKey, msg.sender, balance0Before, balance1Before);
         emit LiquidityAdded(msg.sender, PoolId.unwrap(params.poolKey.toId()), used0, used1);
+        if (isNewPosition) emit PositionOpened(msg.sender, positionId, effectiveSalt);
     }
 
     /// @notice Remove concentrated liquidity from a pool
-    /// @dev Executes modifyLiquidity with negative delta, transfers tokens to user
+    /// @dev Executes modifyLiquidity with negative delta, transfers tokens to user.
+    ///      `params.salt` is the ORIGINAL caller salt used at mint time (not the
+    ///      effective PoolManager salt, which is re-derived from msg.sender);
+    ///      presenting any other salt resolves to a different (empty) ledger
+    ///      position and reverts UnauthorizedPosition.
     /// @param poolKey The pool to remove liquidity from
-    /// @param params Liquidity parameters: tickLower, tickUpper, liquidityDelta (negative), salt
+    /// @param params Liquidity parameters: tickLower, tickUpper, liquidityDelta (negative), caller salt
     /// @param minAmount0 Minimum token0 to receive
     /// @param minAmount1 Minimum token1 to receive
     /// @param deadline Transaction deadline
@@ -390,14 +443,21 @@ contract AetherRouter is IUnlockCallback, Ownable, ReentrancyGuard {
         if (block.timestamp > deadline) revert Errors.DeadlineExpired();
         if (params.liquidityDelta >= 0) revert Errors.InvalidLiquidityDelta();
 
-        bytes32 positionId = _positionId(poolKey, params);
+        bytes32 positionId = _positionId(msg.sender, poolKey, params);
         if (positionOwner[positionId] != msg.sender) revert Errors.UnauthorizedPosition();
+        // Never remove more than the ledger tracks for this position. The
+        // PoolManager would also revert, but checking here keeps ledger and
+        // PoolManager accounting in lockstep even against a permissive PM.
+        if (uint256(-params.liquidityDelta) > positionLiquidity[positionId]) revert Errors.InvalidLiquidityDelta();
+        ModifyLiquidityParams memory effectiveParams = params;
+        effectiveParams.salt = _effectiveSalt(msg.sender, params.salt);
 
         address token0 = Currency.unwrap(poolKey.currency0);
         address token1 = Currency.unwrap(poolKey.currency1);
 
         // Unlock PoolManager
-        bytes memory result = poolManager.unlock(abi.encode(Action.REMOVE_LIQUIDITY, abi.encode(poolKey, params)));
+        bytes memory result =
+            poolManager.unlock(abi.encode(Action.REMOVE_LIQUIDITY, abi.encode(poolKey, effectiveParams)));
 
         delta = abi.decode(result, (BalanceDelta));
 
@@ -641,12 +701,45 @@ contract AetherRouter is IUnlockCallback, Ownable, ReentrancyGuard {
         }
     }
 
-    function _positionId(PoolKey calldata poolKey, ModifyLiquidityParams calldata params)
+    /// @notice Derive the PoolManager salt presented for an owner's caller salt
+    /// @dev Deterministic and owner-bound: distinct owners using the same caller
+    ///      salt (e.g. the web builder's constant bytes32(0)) receive distinct
+    ///      PoolManager positions, while one owner's repeat deposits re-derive
+    ///      the same salt and top up that owner's single position.
+    /// @param owner The depositing/removing owner (msg.sender at mint time)
+    /// @param callerSalt The caller-supplied salt from ModifyLiquidityParams
+    function getEffectiveSalt(address owner, bytes32 callerSalt) external pure returns (bytes32) {
+        return _effectiveSalt(owner, callerSalt);
+    }
+
+    /// @notice Derive the router ledger position id for an owner's position
+    /// @dev Integrators/indexers must use this (owner-bound) derivation; the
+    ///      pre-hardening formula keccak256(poolId, tickLower, tickUpper, salt)
+    ///      is retired — see the contract-level salt model and the security
+    ///      report for the redeploy/migration implications.
+    /// @param owner The position owner
+    /// @param poolKey The pool key
+    /// @param tickLower Lower tick bound
+    /// @param tickUpper Upper tick bound
+    /// @param salt The ORIGINAL caller salt used at mint time
+    function getPositionId(address owner, PoolKey calldata poolKey, int24 tickLower, int24 tickUpper, bytes32 salt)
+        external
+        pure
+        returns (bytes32)
+    {
+        return keccak256(abi.encode(poolKey.toId(), owner, tickLower, tickUpper, salt));
+    }
+
+    function _effectiveSalt(address owner, bytes32 callerSalt) internal pure returns (bytes32) {
+        return keccak256(abi.encode(owner, callerSalt));
+    }
+
+    function _positionId(address owner, PoolKey calldata poolKey, ModifyLiquidityParams calldata params)
         internal
         pure
         returns (bytes32)
     {
-        return keccak256(abi.encode(poolKey.toId(), params.tickLower, params.tickUpper, params.salt));
+        return keccak256(abi.encode(poolKey.toId(), owner, params.tickLower, params.tickUpper, params.salt));
     }
 
     function _refundSingleSidedDust(

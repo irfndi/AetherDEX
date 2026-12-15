@@ -11,7 +11,17 @@ vi.mock("wagmi", () => ({
   useWaitForTransactionReceipt: () => ({ isLoading: false, isSuccess: false, data: undefined }),
 }))
 
-import { amountExceedsBalance, formatAmount, quoteErrorMessage, type SwapQuote } from "../../src/lib/swap"
+import {
+  amountExceedsBalance,
+  formatAmount,
+  formatQuoteCountdown,
+  humanizeSwapError,
+  isHighPriceImpact,
+  quoteErrorMessage,
+  quoteSecondsRemaining,
+  type SwapQuote,
+  sanitizeAmountInput,
+} from "../../src/lib/swap"
 import { isQuoteExpired } from "../../src/routes/swap"
 
 const quote: SwapQuote = {
@@ -81,6 +91,56 @@ describe("quoteErrorMessage (B6: no-pool quote must read as no liquidity, not HT
 
   it("names the HTTP status for unexpected failures instead of throwing it away", () => {
     expect(quoteErrorMessage(500, null)).toContain("500")
+  })
+})
+
+describe("quoteSecondsRemaining / formatQuoteCountdown (expiry countdown)", () => {
+  it("counts whole seconds remaining and floors at zero after expiry", () => {
+    expect(quoteSecondsRemaining(100_000, 55_000)).toBe(45)
+    expect(quoteSecondsRemaining(100_000, 99_500)).toBe(1)
+    expect(quoteSecondsRemaining(100_000, 100_000)).toBe(0)
+    expect(quoteSecondsRemaining(100_000, 200_000)).toBe(0)
+  })
+
+  it("renders m:ss with a zero-padded seconds field", () => {
+    expect(formatQuoteCountdown(45)).toBe("0:45")
+    expect(formatQuoteCountdown(125)).toBe("2:05")
+    expect(formatQuoteCountdown(0)).toBe("0:00")
+    expect(formatQuoteCountdown(-10)).toBe("0:00")
+  })
+})
+
+describe("isHighPriceImpact", () => {
+  it("flags only impact above 5%", () => {
+    expect(isHighPriceImpact({ priceImpact: 0.051 })).toBe(true)
+    expect(isHighPriceImpact({ priceImpact: 0.05 })).toBe(false)
+    expect(isHighPriceImpact({ priceImpact: 0.001 })).toBe(false)
+  })
+})
+
+describe("sanitizeAmountInput", () => {
+  it("keeps digits and only the first decimal point", () => {
+    expect(sanitizeAmountInput("1.2.3")).toBe("1.23")
+    expect(sanitizeAmountInput(" 2.5 ETH")).toBe("2.5")
+    expect(sanitizeAmountInput("abc")).toBe("")
+    expect(sanitizeAmountInput(".5")).toBe(".5")
+  })
+})
+
+describe("humanizeSwapError", () => {
+  it("maps a wallet rejection (code 4001) to actionable copy", () => {
+    const err = Object.assign(new Error("User rejected the request"), { code: 4001 })
+    expect(humanizeSwapError(err)).toContain("rejected in wallet")
+    expect(humanizeSwapError(err)).not.toContain("4001")
+  })
+
+  it("maps insufficient-funds failures to funding guidance", () => {
+    expect(humanizeSwapError(new Error("insufficient funds for gas * price + value"))).toContain("Insufficient funds")
+  })
+
+  it("keeps other messages readable instead of stringifying an object", () => {
+    expect(humanizeSwapError(new Error("router reverted"))).toBe("router reverted")
+    expect(humanizeSwapError("boom")).toBe("Swap failed. Check the quote and try again.")
   })
 })
 

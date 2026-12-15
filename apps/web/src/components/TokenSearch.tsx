@@ -1,5 +1,6 @@
 import type { Token as DefaultListToken } from "@aetherdex/shared"
-import { Fragment, memo, useCallback, useEffect, useRef, useState } from "react"
+import { Check } from "lucide-react"
+import { Fragment, type KeyboardEvent, memo, useCallback, useEffect, useId, useRef, useState } from "react"
 import { isValidAddress, shortenAddress } from "../lib/address"
 import { fetchTokenByAddress, fetchTokens } from "../lib/api"
 
@@ -85,45 +86,85 @@ export function resetDefaultTokenListCache(): void {
 const TokenListItem = memo(function TokenListItem({
   token,
   isSelected,
+  isActive,
+  optionId,
   onSelect,
+  onHover,
+  index,
 }: {
   token: Token
   isSelected: boolean
+  isActive: boolean
+  optionId: string
   onSelect: (token: Token) => void
+  onHover: (index: number) => void
+  index: number
 }) {
+  const [logoFailed, setLogoFailed] = useState(false)
+  const showLogo = Boolean(token.logoURI) && isSafeImageUrl(token.logoURI ?? "") && !logoFailed
+
   return (
-    <li key={token.address}>
+    <li
+      id={optionId}
+      tabIndex={-1}
+      // biome-ignore lint/a11y/noNoninteractiveElementToInteractiveRole: listbox option in an aria-activedescendant picker; focus stays on the input by design
+      role="option"
+      aria-selected={isActive}
+      data-token-address={token.address}
+      onMouseEnter={() => onHover(index)}
+    >
       <button
         type="button"
-        className={`flex items-center gap-3 ${isSelected ? "active" : ""}`}
+        tabIndex={-1}
+        className={`flex min-h-11 items-center gap-3 ${isSelected ? "active" : ""} ${isActive ? "bg-base-200" : ""}`}
         onClick={() => onSelect(token)}
       >
-        {token.logoURI && isSafeImageUrl(token.logoURI) ? (
-          <img src={token.logoURI} alt={token.symbol} className="size-6 rounded-full" loading="lazy" decoding="async" />
+        {showLogo ? (
+          <img
+            src={token.logoURI}
+            alt={token.symbol}
+            width={24}
+            height={24}
+            className="size-6 shrink-0 rounded-full"
+            loading="lazy"
+            decoding="async"
+            onError={() => setLogoFailed(true)}
+          />
         ) : (
-          <div className="avatar placeholder">
-            <div className="bg-base-300 size-6 rounded-full text-[0.625rem]">
+          <div className="avatar placeholder" aria-hidden="true">
+            <div className="size-6 rounded-full bg-base-300 text-[0.625rem]">
               <span>{token.symbol.slice(0, 2)}</span>
             </div>
           </div>
         )}
-        <div className="flex flex-col items-start">
-          <span className="font-semibold">{token.symbol}</span>
-          <span className="text-xs text-base-content/50">
+        <span className="flex min-w-0 flex-1 flex-col items-start">
+          <span className="font-semibold">
+            {token.symbol}
+            {isSelected ? <span className="sr-only"> (selected)</span> : null}
+          </span>
+          <span className="truncate text-xs text-base-content/60">
             {token.address === "0x0000000000000000000000000000000000000000"
               ? token.name
               : `${token.name} \u00B7 ${shortenAddress(token.address, 4)}`}
           </span>
-        </div>
+        </span>
+        {isSelected ? <Check className="size-4 shrink-0 text-primary" aria-hidden="true" /> : null}
       </button>
     </li>
   )
 })
 
+type DefaultsState = "idle" | "loading" | "ready" | "error"
+
 /**
- * Token search backed by the API's `/tokens` endpoint — the canonical Uniswap
+ * Token search backed by the API's `/tokens` endpoint, the canonical Uniswap
  * default token list (server-validated + chainId-filtered). No hardcoded or
  * custom-curated lists.
+ *
+ * Keyboard model: the search input owns focus. Arrow keys move the active
+ * option, Enter selects it, Escape closes the list and returns focus to the
+ * trigger. The list keeps a scrollable, server-bounded result set (50 for a
+ * search, 100 for the default list); mouse users click as before.
  */
 export function TokenSearch({ onSelect, selectedToken, placeholder = "Search token" }: TokenSearchProps) {
   const [query, setQuery] = useState("")
@@ -131,40 +172,60 @@ export function TokenSearch({ onSelect, selectedToken, placeholder = "Search tok
   const [results, setResults] = useState<Token[]>([])
   const [defaultTokens, setDefaultTokens] = useState<Token[]>([])
   const [isSearching, setIsSearching] = useState(false)
+  const [activeIndex, setActiveIndex] = useState(-1)
+  const [searchError, setSearchError] = useState<string | null>(null)
+  const [defaultsState, setDefaultsState] = useState<DefaultsState>("idle")
   const defaultsLoadedRef = useRef(false)
   const containerRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
+  const triggerRef = useRef<HTMLButtonElement>(null)
+  const instanceId = useId().replace(/[^a-zA-Z0-9_-]/g, "")
+  const inputId = `token-search-input-${instanceId}`
+  const listboxId = `token-search-listbox-${instanceId}`
+  const optionIdFor = useCallback((index: number) => `${listboxId}-option-${index}`, [listboxId])
+
+  const trimmedQuery = query.trim()
+  const visibleTokens = trimmedQuery ? results : defaultTokens
 
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
       if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
         setIsOpen(false)
+        setActiveIndex(-1)
       }
     }
     document.addEventListener("mousedown", handleClickOutside)
     return () => document.removeEventListener("mousedown", handleClickOutside)
   }, [])
 
-  // Load the default-list top tokens once, when the picker first opens.
-  // Mark "loaded" only after a RETAINED successful response — on failure or on
-  // unmount/cancel the flag stays unset so reopening the picker retries instead of
-  // showing an empty default list for the component's lifetime.
-  useEffect(() => {
-    if (!isOpen || defaultsLoadedRef.current) return
+  const loadDefaults = useCallback(() => {
     let cancelled = false
+    setDefaultsState("loading")
     loadDefaultTokens()
       .then((tokens) => {
         if (cancelled) return
         defaultsLoadedRef.current = true
         setDefaultTokens(tokens)
+        setDefaultsState("ready")
       })
       .catch(() => {
-        if (!cancelled) setDefaultTokens([])
+        if (cancelled) return
+        setDefaultTokens([])
+        setDefaultsState("error")
       })
     return () => {
       cancelled = true
     }
-  }, [isOpen])
+  }, [])
+
+  // Load the default-list top tokens once, when the picker first opens.
+  // Mark "loaded" only after a RETAINED successful response. On failure or on
+  // unmount/cancel the flag stays unset so reopening the picker retries instead of
+  // showing an empty default list for the component's lifetime.
+  useEffect(() => {
+    if (!isOpen || defaultsLoadedRef.current) return
+    return loadDefaults()
+  }, [isOpen, loadDefaults])
 
   const searchSeqRef = useRef(0)
 
@@ -175,11 +236,13 @@ export function TokenSearch({ onSelect, selectedToken, placeholder = "Search tok
       searchSeqRef.current += 1
       setResults([])
       setIsSearching(false)
+      setSearchError(null)
       return
     }
 
     const seq = ++searchSeqRef.current
     setIsSearching(true)
+    setSearchError(null)
     try {
       if (isValidAddress(q)) {
         const found = await fetchTokenByAddress(q)
@@ -191,7 +254,10 @@ export function TokenSearch({ onSelect, selectedToken, placeholder = "Search tok
       if (seq !== searchSeqRef.current) return
       setResults(res.tokens.map(toToken))
     } catch {
-      if (seq === searchSeqRef.current) setResults([])
+      if (seq === searchSeqRef.current) {
+        setResults([])
+        setSearchError("Token search failed. Check your connection, then try again.")
+      }
     } finally {
       if (seq === searchSeqRef.current) setIsSearching(false)
     }
@@ -209,6 +275,20 @@ export function TokenSearch({ onSelect, selectedToken, placeholder = "Search tok
     }
   }, [query, searchTokens])
 
+  // Keep the keyboard-active option inside the clamped range when results change.
+  useEffect(() => {
+    setActiveIndex((current) => {
+      if (visibleTokens.length === 0) return -1
+      if (current >= visibleTokens.length) return visibleTokens.length - 1
+      return current
+    })
+  }, [visibleTokens.length])
+
+  useEffect(() => {
+    if (!isOpen || activeIndex < 0) return
+    document.getElementById(optionIdFor(activeIndex))?.scrollIntoView?.({ block: "nearest" })
+  }, [activeIndex, isOpen, optionIdFor])
+
   // Stable identity so memoized TokenListItems don't re-render (and re-parse
   // logo URLs) on every keystroke just because this closure is new.
   const handleSelectToken = useCallback(
@@ -217,81 +297,202 @@ export function TokenSearch({ onSelect, selectedToken, placeholder = "Search tok
       setQuery("")
       setIsOpen(false)
       setResults([])
+      setActiveIndex(-1)
+      setSearchError(null)
+      triggerRef.current?.focus()
     },
     [onSelect],
   )
 
+  const handleHoverOption = useCallback((index: number) => {
+    setActiveIndex(index)
+  }, [])
+
+  const handleInputKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault()
+      if (!isOpen) setIsOpen(true)
+      if (visibleTokens.length === 0) return
+      const delta = event.key === "ArrowDown" ? 1 : -1
+      setActiveIndex((current) => {
+        const next = current + delta
+        if (next < 0) return visibleTokens.length - 1
+        if (next >= visibleTokens.length) return 0
+        return next
+      })
+      return
+    }
+    if (event.key === "Enter" && isOpen && activeIndex >= 0) {
+      const token = visibleTokens[activeIndex]
+      if (token) {
+        event.preventDefault()
+        handleSelectToken(token)
+      }
+      return
+    }
+    if (event.key === "Escape" && isOpen) {
+      event.preventDefault()
+      setIsOpen(false)
+      setActiveIndex(-1)
+      triggerRef.current?.focus()
+    }
+  }
+
+  const retrySearch = () => {
+    setIsOpen(true)
+    void searchTokens(query)
+  }
+
+  const retryDefaults = () => {
+    setIsOpen(true)
+    loadDefaults()
+  }
+
   return (
-    <div ref={containerRef} className="relative">
+    <div ref={containerRef} className="relative min-w-0">
+      <label htmlFor={inputId} className="sr-only">
+        Search tokens
+      </label>
       <div className="join w-full">
         <button
+          ref={triggerRef}
           type="button"
-          className="btn btn-outline join-item gap-2 min-w-[120px] justify-start"
+          aria-haspopup="listbox"
+          aria-expanded={isOpen}
+          aria-controls={isOpen ? listboxId : undefined}
+          className="btn btn-outline join-item min-h-11 min-w-[120px] justify-start gap-2"
           onClick={() => {
-            setIsOpen(!isOpen)
-            inputRef.current?.focus()
+            const nextOpen = !isOpen
+            setIsOpen(nextOpen)
+            setActiveIndex(-1)
+            if (nextOpen) inputRef.current?.focus()
           }}
         >
           {selectedToken ? (
             <Fragment>
               {selectedToken.logoURI && isSafeImageUrl(selectedToken.logoURI) && (
-                <img src={selectedToken.logoURI} alt={selectedToken.symbol} className="size-5 rounded-full" />
+                <img
+                  src={selectedToken.logoURI}
+                  alt={selectedToken.symbol}
+                  width={20}
+                  height={20}
+                  className="size-5 rounded-full"
+                />
               )}
               <span className="font-semibold">{selectedToken.symbol}</span>
             </Fragment>
           ) : (
-            <span className="text-base-content/50">Select token</span>
+            <span className="text-base-content/60">Select token</span>
           )}
         </button>
         <input
           ref={inputRef}
+          id={inputId}
           type="text"
           value={query}
           onChange={(e) => {
             setQuery(e.target.value)
             setIsOpen(true)
+            setActiveIndex(-1)
+            setSearchError(null)
           }}
           onFocus={() => setIsOpen(true)}
+          onKeyDown={handleInputKeyDown}
           placeholder={placeholder}
-          className="input join-item flex-1"
+          aria-haspopup="listbox"
+          aria-controls={isOpen ? listboxId : undefined}
+          aria-activedescendant={isOpen && activeIndex >= 0 ? optionIdFor(activeIndex) : undefined}
+          aria-autocomplete="list"
+          autoComplete="off"
+          className="input join-item min-h-11 min-w-0 flex-1"
         />
       </div>
 
       {isOpen && (
-        <div className="absolute z-50 mt-1 w-full rounded-box border border-base-300 bg-base-100 shadow-lg">
-          <ul className="menu max-h-60 overflow-y-auto p-2">
-            {isSearching && query.trim() && (
-              <li className="disabled">
-                <span className="loading loading-spinner loading-sm" />
-                Searching…
+        <div className="absolute z-50 mt-1 w-full min-w-0 rounded-box border border-base-300 bg-base-100 shadow-lg">
+          {/* biome-ignore lint/a11y/noNoninteractiveElementToInteractiveRole: ul remains a menu list for styling and e2e locators; the listbox role names the picker pattern owned by the input */}
+          <ul id={listboxId} role="listbox" aria-label="Tokens" className="menu max-h-60 overflow-y-auto p-2">
+            {isSearching && trimmedQuery && (
+              <li className="disabled" role="presentation">
+                <span className="flex items-center gap-2">
+                  <span className="loading loading-spinner loading-sm" aria-hidden="true" />
+                  Searching…
+                </span>
               </li>
             )}
 
-            {!isSearching && results.length === 0 && query.trim() && (
-              <li className="disabled">
-                <span className="text-base-content/50">No tokens found</span>
+            {!isSearching && !searchError && results.length === 0 && trimmedQuery && (
+              <li className="disabled" role="presentation">
+                <span className="flex flex-col items-start gap-0.5">
+                  <span className="text-base-content/70">No tokens found</span>
+                  <span className="text-xs text-base-content/50">
+                    Try a symbol, a token name, or paste a full token address.
+                  </span>
+                </span>
               </li>
             )}
 
-            {results.map((token) => (
+            {!trimmedQuery && defaultsState === "loading" && defaultTokens.length === 0 && (
+              <li className="disabled" role="presentation">
+                <span className="flex items-center gap-2" role="status">
+                  <span className="loading loading-spinner loading-sm" aria-hidden="true" />
+                  Loading tokens…
+                </span>
+              </li>
+            )}
+
+            {!trimmedQuery && defaultsState === "ready" && defaultTokens.length === 0 && (
+              <li className="disabled" role="presentation">
+                <span className="flex flex-col items-start gap-0.5">
+                  <span className="text-base-content/70">No tokens available right now</span>
+                  <span className="text-xs text-base-content/50">Type a token name or address to search.</span>
+                </span>
+              </li>
+            )}
+
+            {visibleTokens.map((token, index) => (
               <TokenListItem
                 key={token.address}
                 token={token}
+                index={index}
+                optionId={optionIdFor(index)}
                 isSelected={selectedToken?.address === token.address}
+                isActive={index === activeIndex}
                 onSelect={handleSelectToken}
+                onHover={handleHoverOption}
               />
             ))}
-
-            {!query.trim() &&
-              defaultTokens.map((token) => (
-                <TokenListItem
-                  key={token.address}
-                  token={token}
-                  isSelected={selectedToken?.address === token.address}
-                  onSelect={handleSelectToken}
-                />
-              ))}
           </ul>
+
+          {searchError && trimmedQuery ? (
+            <div className="border-t border-base-300 px-4 py-3" role="alert">
+              <p className="text-sm text-error">{searchError}</p>
+              <button
+                type="button"
+                onClick={retrySearch}
+                className="btn btn-outline btn-sm mt-2 min-h-10"
+                aria-label="Retry token search"
+              >
+                Retry search
+              </button>
+            </div>
+          ) : null}
+
+          {!trimmedQuery && defaultsState === "error" ? (
+            <div className="border-t border-base-300 px-4 py-3" role="alert">
+              <p className="text-sm text-error">
+                Could not load the token list. Type a token name or address to search, or try loading the list again.
+              </p>
+              <button
+                type="button"
+                onClick={retryDefaults}
+                className="btn btn-outline btn-sm mt-2 min-h-10"
+                aria-label="Retry loading token list"
+              >
+                Retry token list
+              </button>
+            </div>
+          ) : null}
         </div>
       )}
     </div>

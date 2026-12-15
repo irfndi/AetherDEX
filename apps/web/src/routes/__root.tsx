@@ -144,14 +144,33 @@ function RootComponent() {
         <Outlet />
       </main>
       <footer className="border-t hairline py-6">
-        <div className="container mx-auto flex flex-wrap items-start justify-between gap-x-6 gap-y-2 px-4 text-xs leading-relaxed text-base-content/70">
-          <p>
-            Aether<span className="text-primary">.</span> Autonomous concentrated liquidity on Uniswap V3 and V4.
-            AetherDEX builds transactions you sign in your own wallet. It does not hold your tokens.
-          </p>
-          <p>
-            Protocol fee: {PROTOCOL_FEE_PERCENT_LABEL} on liquidity deposits routed through AetherDEX. Swaps and pool
-            creation pay no protocol fee. No token.
+        <div className="container mx-auto space-y-2 px-4 text-xs leading-relaxed text-base-content/70">
+          <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-2">
+            <div className="space-y-1">
+              <p>
+                Aether<span className="text-primary">.</span> Autonomous concentrated liquidity on Uniswap V3 and V4.
+                AetherDEX builds transactions you sign in your own wallet. It does not hold your tokens.
+              </p>
+              <p>
+                Protocol fee: {PROTOCOL_FEE_PERCENT_LABEL} on liquidity deposits routed through AetherDEX (router and v3
+                zap). Swaps and pool creation pay no protocol fee. No token.
+              </p>
+            </div>
+            <nav aria-label="Legal" className="flex flex-wrap items-center gap-x-4 gap-y-1">
+              <Link to="/terms" className="font-medium text-base-content/80 hover:text-base-content hover:underline">
+                Terms of use
+              </Link>
+              <Link to="/privacy" className="font-medium text-base-content/80 hover:text-base-content hover:underline">
+                Privacy policy
+              </Link>
+              <Link to="/risk" className="font-medium text-base-content/80 hover:text-base-content hover:underline">
+                Risk disclosures
+              </Link>
+            </nav>
+          </div>
+          <p className="leading-5">
+            Unaudited pre-deployment software. Custody depends on the deposit path, so read the risk disclosures before
+            signing.
           </p>
         </div>
       </footer>

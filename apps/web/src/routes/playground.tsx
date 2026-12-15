@@ -194,6 +194,7 @@ function PlaygroundPage() {
             <CardBody>
               <CardTitle className="mb-2">Position setup</CardTitle>
 
+              <h3 className="mb-2 text-sm font-semibold text-base-content">Pool and position size</h3>
               <div className="w-full">
                 <label className="label" htmlFor="playground-pool">
                   <span>Paper pool</span>
@@ -224,13 +225,14 @@ function PlaygroundPage() {
                 className="mt-3 font-mono"
               />
 
+              <h3 className="mt-5 mb-2 text-sm font-semibold text-base-content">Price range</h3>
               <div className="mt-3">
                 <span className="mb-1 block text-xs text-base-content/60">Current pool price</span>
                 <span className="block font-mono text-2xl font-semibold tabular-nums">{formatPrice(currentPrice)}</span>
-                <span className="text-xs text-base-content/40">token1 per token0, derived from tick</span>
+                <span className="text-xs text-base-content/60">token1 per token0, derived from tick</span>
               </div>
 
-              <div className="mt-3 grid grid-cols-2 gap-3">
+              <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <Input
                   label="Lower price"
                   type="number"
@@ -254,8 +256,11 @@ function PlaygroundPage() {
                   className="font-mono"
                 />
               </div>
-              {rangeErrors.currentPrice ? <p className="mt-1 text-xs text-error">{rangeErrors.currentPrice}</p> : null}
-              {rangeErrors.upperPrice ? <p className="mt-1 text-xs text-error">{rangeErrors.upperPrice}</p> : null}
+              {rangeErrors.currentPrice ? (
+                <p className="mt-1 text-sm text-error" role="alert">
+                  {rangeErrors.currentPrice}
+                </p>
+              ) : null}
 
               <fieldset className="mt-4">
                 <legend className="text-xs">Range presets around current price</legend>
@@ -280,7 +285,7 @@ function PlaygroundPage() {
             <Card>
               <CardBody>
                 <CardTitle className="mb-2">Paper allocation</CardTitle>
-                <div className="mb-2 flex items-center gap-2">
+                <div className="mb-2 flex items-center gap-2" aria-live="polite">
                   <span className="text-xs text-base-content/60">Position status</span>
                   <StatusBadge status={allocation.side} />
                 </div>
@@ -299,23 +304,33 @@ function PlaygroundPage() {
                   <div>
                     <p className="text-xs text-base-content/60">Token0</p>
                     <p className="font-mono text-lg font-semibold tabular-nums">{formatAmount(allocation.amount0)}</p>
-                    <p className="text-xs text-base-content/40">≈ ${formatAmount(allocation.value0Usd)}</p>
+                    <p className="text-xs text-base-content/60">≈ ${formatAmount(allocation.value0Usd)}</p>
                   </div>
                   <div>
                     <p className="text-xs text-base-content/60">Token1</p>
                     <p className="font-mono text-lg font-semibold tabular-nums">{formatAmount(allocation.amount1)}</p>
-                    <p className="text-xs text-base-content/40">≈ ${formatAmount(allocation.value1Usd)}</p>
+                    <p className="text-xs text-base-content/60">≈ ${formatAmount(allocation.value1Usd)}</p>
                   </div>
                 </div>
-                <p className="mt-3 border-t border-base-300 pt-2 text-xs text-base-content/40">
+                <p className="mt-3 border-t border-base-300 pt-2 text-xs text-base-content/60">
                   Pool fee {(feePercent ?? 0).toFixed(2)}% · entry value ${formatAmount(allocation.totalValueUsd)}
                 </p>
               </CardBody>
             </Card>
-          ) : null}
+          ) : (
+            <Card>
+              <CardBody>
+                <CardTitle className="mb-2">Paper allocation</CardTitle>
+                <p className="py-4 text-sm text-base-content/60">
+                  Enter a valid position size and price range to see how the paper position splits between token0 and
+                  token1.
+                </p>
+              </CardBody>
+            </Card>
+          )}
         </div>
 
-        <div className="lg:col-span-3">
+        <section className="lg:col-span-3" aria-label="Price move scenarios">
           <Card className="h-full">
             <CardBody>
               <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
@@ -337,7 +352,7 @@ function PlaygroundPage() {
               )}
             </CardBody>
           </Card>
-        </div>
+        </section>
       </div>
     </div>
   )
@@ -358,6 +373,9 @@ export function ScenarioTable({ scenarios, showFees }: ScenarioTableProps) {
   return (
     <div className="overflow-x-auto">
       <table className="table table-sm" aria-label="Simulated price move scenarios">
+        <caption className="py-2 text-left text-xs text-base-content/60">
+          Paper position value at each simulated price move, compared with the entry value.
+        </caption>
         <thead>
           <tr>
             <th scope="col">Price move</th>

@@ -72,6 +72,59 @@ export function amountExceedsBalance(amountIn: string, decimals: number, rawBala
 }
 
 /**
+ * Whole seconds left before a quote expires. The expiry instant itself counts
+ * as expired (matching `isQuoteExpired`), so this floors at zero instead of
+ * ever reporting a usable last second.
+ */
+export function quoteSecondsRemaining(expiresAt: number, now = Date.now()): number {
+  return Math.max(0, Math.ceil((expiresAt - now) / 1000))
+}
+
+/** Render a countdown as `m:ss` (for example `0:45` or `3:05`). */
+export function formatQuoteCountdown(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(totalSeconds))
+  const minutes = Math.floor(safe / 60)
+  const seconds = safe % 60
+  return `${minutes}:${seconds.toString().padStart(2, "0")}`
+}
+
+/** Price impact above this fraction (5%) gets a warning and an acknowledgement. */
+export const HIGH_PRICE_IMPACT = 0.05
+
+export function isHighPriceImpact(quote: Pick<SwapQuote, "priceImpact">): boolean {
+  return quote.priceImpact > HIGH_PRICE_IMPACT
+}
+
+/**
+ * Keep only digits and the first decimal point. The old filter stripped other
+ * characters but let `1.2.3` through to fail opaquely at quote time.
+ */
+export function sanitizeAmountInput(value: string): string {
+  const cleaned = value.replace(/[^0-9.]/g, "")
+  const firstDot = cleaned.indexOf(".")
+  if (firstDot === -1) return cleaned
+  return cleaned.slice(0, firstDot + 1) + cleaned.slice(firstDot + 1).replace(/\./g, "")
+}
+
+/**
+ * Map wallet/build failures to copy a person can act on. A rejected signature
+ * (code 4001) and an insufficient-funds revert are not generic failures, and
+ * rendering the raw viem message hid both behind transport detail.
+ */
+export function humanizeSwapError(err: unknown): string {
+  const record = typeof err === "object" && err !== null ? (err as Record<string, unknown>) : null
+  const message = err instanceof Error ? err.message : typeof record?.message === "string" ? record.message : ""
+  const code = typeof record?.code === "number" ? record.code : undefined
+  if (code === 4001 || /user rejected|rejected.*signature|signature.*rejected/i.test(message)) {
+    return "Transaction rejected in wallet. No swap was sent. Approve the transaction in your wallet to continue."
+  }
+  if (/insufficient funds/i.test(message)) {
+    return "Insufficient funds for this swap including network fees. Lower the amount or fund the wallet."
+  }
+  return message || "Swap failed. Check the quote and try again."
+}
+
+/**
  * Compute exchange rate from two raw amounts.
  */
 export function formatRate(amountIn: string, amountOut: string, decIn: number, decOut: number): string {

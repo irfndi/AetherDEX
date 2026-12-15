@@ -7,15 +7,18 @@
 import { Context, Effect, Layer } from "effect"
 import { SqlClient } from "effect/sql"
 import {
+  getPool24hAggregates as getPool24hAggregatesQuery,
   getPoolObservationAtOrBefore,
   getPositionProfitabilityInputs,
   listLiquidityEvents,
+  listUserPositionProfitabilityInputs,
+  type Pool24hAggregates,
   type PositionProfitabilityInputs,
   updateLiquidityPosition,
   updateV4LiquidityPosition,
 } from "../db/queries"
 
-export type { PositionProfitabilityInputs }
+export type { Pool24hAggregates, PositionProfitabilityInputs }
 
 import { type LiquidityPosition, rowToLiquidityPosition } from "../db/schema"
 import type { V3LiquidityEvent } from "./v3-liquidity-events"
@@ -35,6 +38,82 @@ export interface RecordPositionInput {
   liquidity: string
   amount0: string
   amount1: string
+}
+
+export type ProfitabilityDataStatus = "ready" | "partial" | "insufficient"
+export type GasCoverage = "complete" | "partial" | "unknown"
+
+export interface ProfitabilityPosition {
+  readonly protocol: "v3" | "v4"
+  readonly tokenId: string | null
+  readonly poolId: string
+  readonly tickLower: number
+  readonly tickUpper: number
+  readonly liquidity: string
+  readonly amount0: string
+  readonly amount1: string
+  readonly depositedAmount0: string | null
+  readonly depositedAmount1: string | null
+  readonly costBasisToken0: string
+  readonly costBasisToken1: string
+  readonly feesEarnedToken0: string
+  readonly feesEarnedToken1: string
+  readonly feesCollectedToken0: string | null
+  readonly feesCollectedToken1: string | null
+  readonly feesUsd: number | null
+  readonly costBasisUsd: number | null
+  readonly entryBlockNumber: number | null
+  readonly entryTick: number | null
+  readonly entrySqrtPriceX96: string | null
+  readonly poolToken0Address: string | null
+  readonly poolToken1Address: string | null
+  readonly poolToken0Symbol: string | null
+  readonly poolToken1Symbol: string | null
+  readonly poolFee: number | null
+  readonly poolCurrentTick: number | null
+  readonly poolCurrentSqrtPriceX96: string | null
+  readonly inRange: boolean | null
+  readonly tickMoveFromEntry: number | null
+  readonly gasCostWeiTotal: string | null
+  readonly gasKnownEventCount: number
+  readonly gasEventCount: number
+  readonly gasCoverage: GasCoverage
+  readonly dataStatus: ProfitabilityDataStatus
+  readonly dataGaps: readonly string[]
+  readonly pool24h: Pool24hAggregates
+}
+
+export interface ProfitabilityTokenTotal {
+  readonly tokenAddress: string | null
+  readonly symbol: string | null
+  readonly depositedTotal: string | null
+  readonly depositedKnownCount: number
+  readonly feesCollectedTotal: string | null
+  readonly feesCollectedKnownCount: number
+  readonly positionCount: number
+}
+
+export interface UserProfitability {
+  readonly chainId: number
+  readonly address: string
+  readonly limit: number
+  readonly truncated: boolean
+  readonly generatedAtSeconds: number
+  readonly positions: readonly ProfitabilityPosition[]
+  readonly portfolio: {
+    readonly positionCount: number
+    readonly readyCount: number
+    readonly partialCount: number
+    readonly insufficientCount: number
+    readonly gasCostWeiKnownTotal: string | null
+    readonly gasKnownPositionCount: number
+    readonly feesUsdKnownTotal: number | null
+    readonly feesUsdKnownCount: number
+    readonly costBasisUsdKnownTotal: number | null
+    readonly costBasisUsdKnownCount: number
+    readonly tokenTotals: readonly ProfitabilityTokenTotal[]
+  }
+  readonly pools24h: readonly Pool24hAggregates[]
 }
 
 // --- Errors ---
@@ -76,6 +155,18 @@ export interface PositionService {
     protocol: "v3" | "v4",
     tokenId: string,
   ) => Effect.Effect<PositionProfitabilityInputs | null, RecordPositionError>
+  /**
+   * By-user profitability over retained 0012 inputs: two bulk queries for
+   * positions/gas, then one 24h aggregate per distinct pool. Raw token
+   * amounts stay per-token; USD totals sum only rows whose reserved USD
+   * fields are non-null (null when none are known).
+   */
+  readonly getProfitabilityByUser: (
+    userAddress: string,
+    chainId: number,
+    limit?: number,
+    nowSeconds?: number,
+  ) => Effect.Effect<UserProfitability, RecordPositionError>
 }
 
 // --- Tag ---
@@ -259,12 +350,217 @@ const makePositionService = Effect.gen(function* () {
       ),
     )
 
+  const getProfitabilityByUser = (
+    userAddress: string,
+    chainId: number,
+    limit = 100,
+    nowSeconds?: number,
+  ): Effect.Effect<UserProfitability, RecordPositionError, never> =>
+    Effect.gen(function* () {
+      const boundedLimit = Number.isFinite(limit) && limit >= 1 ? Math.min(Math.floor(limit), 200) : 100
+      const generatedAtSeconds = nowSeconds ?? Math.floor(Date.now() / 1000)
+      const rowsPlusOne = yield* listUserPositionProfitabilityInputs(chainId, userAddress, boundedLimit + 1).pipe(
+        Effect.provideService(SqlClient.SqlClient, sql),
+      )
+      const truncated = rowsPlusOne.length > boundedLimit
+      const rows = rowsPlusOne.slice(0, boundedLimit)
+
+      const poolAggregates = new Map<string, Pool24hAggregates>()
+      for (const row of rows) {
+        const key = `${row.protocol}:${row.poolId}`
+        if (poolAggregates.has(key)) continue
+        const agg = yield* getPool24hAggregatesQuery(chainId, row.protocol, row.poolId, generatedAtSeconds).pipe(
+          Effect.provideService(SqlClient.SqlClient, sql),
+        )
+        poolAggregates.set(key, agg)
+      }
+
+      const positions: ProfitabilityPosition[] = rows.map((row) => {
+        const gasCoverage: GasCoverage =
+          row.gasEventCount === 0 ? "unknown" : row.gasKnownEventCount >= row.gasEventCount ? "complete" : "partial"
+        const gaps: string[] = []
+        if (row.tokenId === null) gaps.push("token_id_not_indexed")
+        if (row.depositedAmount0 === null || row.depositedAmount1 === null) gaps.push("deposited_amounts_not_indexed")
+        if (row.feesCollectedToken0 === null || row.feesCollectedToken1 === null) {
+          gaps.push("fees_collected_not_indexed")
+        }
+        if (row.entryTick === null) gaps.push("entry_tick_not_indexed")
+        if (row.poolCurrentTick === null) gaps.push("current_tick_not_indexed")
+        if (gasCoverage === "unknown") gaps.push("gas_not_indexed")
+        if (gasCoverage === "partial") gaps.push("gas_partially_indexed")
+        if (row.feesUsd === null || row.costBasisUsd === null) gaps.push("usd_values_not_indexed")
+        const coreMissing =
+          row.depositedAmount0 === null ||
+          row.depositedAmount1 === null ||
+          row.feesCollectedToken0 === null ||
+          row.feesCollectedToken1 === null
+        const dataStatus: ProfitabilityDataStatus =
+          row.tokenId === null || (coreMissing && row.depositedAmount0 === null && row.feesCollectedToken0 === null)
+            ? "insufficient"
+            : gaps.some((gap) => gap !== "usd_values_not_indexed")
+              ? "partial"
+              : "ready"
+        return {
+          protocol: row.protocol,
+          tokenId: row.tokenId,
+          poolId: row.poolId,
+          tickLower: row.tickLower,
+          tickUpper: row.tickUpper,
+          liquidity: row.liquidity,
+          amount0: row.amount0,
+          amount1: row.amount1,
+          depositedAmount0: row.depositedAmount0,
+          depositedAmount1: row.depositedAmount1,
+          costBasisToken0: row.costBasisToken0,
+          costBasisToken1: row.costBasisToken1,
+          feesEarnedToken0: row.feesEarnedToken0,
+          feesEarnedToken1: row.feesEarnedToken1,
+          feesCollectedToken0: row.feesCollectedToken0,
+          feesCollectedToken1: row.feesCollectedToken1,
+          feesUsd: row.feesUsd,
+          costBasisUsd: row.costBasisUsd,
+          entryBlockNumber: row.entryBlockNumber,
+          entryTick: row.entryTick,
+          entrySqrtPriceX96: row.entrySqrtPriceX96,
+          poolToken0Address: row.poolToken0Address,
+          poolToken1Address: row.poolToken1Address,
+          poolToken0Symbol: row.poolToken0Symbol,
+          poolToken1Symbol: row.poolToken1Symbol,
+          poolFee: row.poolFee,
+          poolCurrentTick: row.poolCurrentTick,
+          poolCurrentSqrtPriceX96: row.poolCurrentSqrtPriceX96,
+          inRange:
+            row.poolCurrentTick === null
+              ? null
+              : row.poolCurrentTick >= row.tickLower && row.poolCurrentTick <= row.tickUpper,
+          tickMoveFromEntry:
+            row.entryTick === null || row.poolCurrentTick === null ? null : row.poolCurrentTick - row.entryTick,
+          gasCostWeiTotal: row.gasCostWeiTotal,
+          gasKnownEventCount: row.gasKnownEventCount,
+          gasEventCount: row.gasEventCount,
+          gasCoverage,
+          dataStatus,
+          dataGaps: gaps,
+          pool24h: poolAggregates.get(`${row.protocol}:${row.poolId}`) as Pool24hAggregates,
+        }
+      })
+
+      const tokenTotalMap = new Map<
+        string,
+        {
+          tokenAddress: string | null
+          symbol: string | null
+          deposited: bigint | null
+          depositedKnownCount: number
+          feesCollected: bigint | null
+          feesCollectedKnownCount: number
+          positionCount: number
+        }
+      >()
+      const addTokenLeg = (
+        tokenAddress: string | null,
+        symbol: string | null,
+        deposited: string | null,
+        feesCollected: string | null,
+      ) => {
+        const key = tokenAddress?.toLowerCase() ?? ""
+        const entry =
+          tokenTotalMap.get(key) ??
+          ({
+            tokenAddress,
+            symbol,
+            deposited: null,
+            depositedKnownCount: 0,
+            feesCollected: null,
+            feesCollectedKnownCount: 0,
+            positionCount: 0,
+          } as {
+            tokenAddress: string | null
+            symbol: string | null
+            deposited: bigint | null
+            depositedKnownCount: number
+            feesCollected: bigint | null
+            feesCollectedKnownCount: number
+            positionCount: number
+          })
+        entry.positionCount += 1
+        if (entry.symbol === null && symbol !== null) entry.symbol = symbol
+        if (deposited !== null) {
+          entry.deposited = (entry.deposited ?? 0n) + BigInt(deposited)
+          entry.depositedKnownCount += 1
+        }
+        if (feesCollected !== null) {
+          entry.feesCollected = (entry.feesCollected ?? 0n) + BigInt(feesCollected)
+          entry.feesCollectedKnownCount += 1
+        }
+        tokenTotalMap.set(key, entry)
+      }
+      let gasTotal: bigint | null = null
+      let gasKnownPositionCount = 0
+      let feesUsdTotal: number | null = null
+      let feesUsdKnownCount = 0
+      let costBasisUsdTotal: number | null = null
+      let costBasisUsdKnownCount = 0
+      for (const p of positions) {
+        addTokenLeg(p.poolToken0Address, p.poolToken0Symbol, p.depositedAmount0, p.feesCollectedToken0)
+        addTokenLeg(p.poolToken1Address, p.poolToken1Symbol, p.depositedAmount1, p.feesCollectedToken1)
+        if (p.gasCostWeiTotal !== null) {
+          gasTotal = (gasTotal ?? 0n) + BigInt(p.gasCostWeiTotal)
+          gasKnownPositionCount += 1
+        }
+        if (p.feesUsd !== null) {
+          feesUsdTotal = (feesUsdTotal ?? 0) + p.feesUsd
+          feesUsdKnownCount += 1
+        }
+        if (p.costBasisUsd !== null) {
+          costBasisUsdTotal = (costBasisUsdTotal ?? 0) + p.costBasisUsd
+          costBasisUsdKnownCount += 1
+        }
+      }
+
+      return {
+        chainId,
+        address: userAddress,
+        limit: boundedLimit,
+        truncated,
+        generatedAtSeconds,
+        positions,
+        portfolio: {
+          positionCount: positions.length,
+          readyCount: positions.filter((p) => p.dataStatus === "ready").length,
+          partialCount: positions.filter((p) => p.dataStatus === "partial").length,
+          insufficientCount: positions.filter((p) => p.dataStatus === "insufficient").length,
+          gasCostWeiKnownTotal: gasTotal === null ? null : gasTotal.toString(),
+          gasKnownPositionCount,
+          feesUsdKnownTotal: feesUsdTotal,
+          feesUsdKnownCount,
+          costBasisUsdKnownTotal: costBasisUsdTotal,
+          costBasisUsdKnownCount,
+          tokenTotals: [...tokenTotalMap.values()].map((entry) => ({
+            tokenAddress: entry.tokenAddress,
+            symbol: entry.symbol,
+            depositedTotal: entry.deposited === null ? null : entry.deposited.toString(),
+            depositedKnownCount: entry.depositedKnownCount,
+            feesCollectedTotal: entry.feesCollected === null ? null : entry.feesCollected.toString(),
+            feesCollectedKnownCount: entry.feesCollectedKnownCount,
+            positionCount: entry.positionCount,
+          })),
+        },
+        pools24h: [...poolAggregates.values()],
+      }
+    }).pipe(
+      Effect.catch((error) =>
+        Effect.fail(error instanceof RecordPositionError ? error : new RecordPositionError(String(error))),
+      ),
+    )
+
   return {
     listByUser,
     recordPosition,
     reconcileV3Position,
     reconcileV4Position,
     getProfitabilityInputs,
+    getProfitabilityByUser,
   }
 })
 
