@@ -4,6 +4,13 @@ export interface WebSocketOptions {
   url: string
   reconnectAttempts?: number
   reconnectInterval?: number
+  /**
+   * Gate for parsed frames: returning false drops the frame entirely — no
+   * state update, no re-render, no `onMessage`. Use it when the hub
+   * broadcasts frames for many consumers (e.g. every token's price) and this
+   * socket only cares about a subset.
+   */
+  accept?: (data: unknown) => boolean
   onMessage?: (data: unknown) => void
   onOpen?: () => void
   onClose?: () => void
@@ -41,13 +48,15 @@ export function useWebSocket<T = unknown>(options: WebSocketOptions): WebSocketS
   const onOpenRef = useRef(options.onOpen)
   const onCloseRef = useRef(options.onClose)
   const onErrorRef = useRef(options.onError)
+  const acceptRef = useRef(options.accept)
 
   useEffect(() => {
     onMessageRef.current = options.onMessage
     onOpenRef.current = options.onOpen
     onCloseRef.current = options.onClose
     onErrorRef.current = options.onError
-  }, [options.onMessage, options.onOpen, options.onClose, options.onError])
+    acceptRef.current = options.accept
+  }, [options.onMessage, options.onOpen, options.onClose, options.onError, options.accept])
 
   const cleanup = useCallback(() => {
     if (reconnectTimerRef.current !== undefined) {
@@ -93,6 +102,8 @@ export function useWebSocket<T = unknown>(options: WebSocketOptions): WebSocketS
           if (!mountedRef.current || wsRef.current !== ws) return
           try {
             const parsed = JSON.parse(event.data) as T
+            // Dropped frames cost one parse but no state write / re-render.
+            if (acceptRef.current && !acceptRef.current(parsed)) return
             setState((prev) => ({ ...prev, data: parsed }))
             onMessageRef.current?.(parsed)
           } catch {

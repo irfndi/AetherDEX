@@ -5,12 +5,17 @@
  * Storage: D1 (hot), R2 (history), KV (cache), DO (stateful), Queues (jobs)
  */
 
+import { Effect } from "effect"
 import { Hono } from "hono"
+import { compress } from "hono/compress"
 import { cors } from "hono/cors"
 import { logger } from "hono/logger"
 import { type AuthVariables, authMiddleware } from "./auth/middleware"
 import { auth } from "./auth/routes"
+import { pruneStalePriceCache } from "./db/prune"
 import { AtomicCounterDO, OrderBookDO, SiweNonceDO, VolumeAlertHubDO, WebSocketHubDO } from "./durable-objects"
+import { runEffect } from "./lib/effect-bridge"
+import { httpCache } from "./middleware/http-cache"
 import { liquidity } from "./routes/liquidity"
 import { pools } from "./routes/pools"
 import { positions } from "./routes/positions"
@@ -85,7 +90,11 @@ type Bindings = {
 // the worker export below is what Cloudflare actually runs.
 export const app = new Hono<{ Bindings: Bindings; Variables: AuthVariables }>()
 
-// Middleware
+// Middleware — BR wire-size reduction (docs/br-api.md): gzip/deflate compression
+// outermost (Workers CompressionStream has no brotli), ETag/Cache-Control inside
+// it so 304 revalidation short-circuits before compression work.
+app.use("*", compress({ threshold: 512 }))
+app.use("*", httpCache())
 app.use("*", logger())
 app.use(
   "*",
@@ -137,12 +146,41 @@ app.use("*", async (c, next) => {
   }
 })
 
+interface HealthCheck {
+  healthy: boolean
+  latencyMs: number
+}
+
+/** One dependency probe as an Effect: resolves unhealthy instead of failing. */
+const probe = (run: () => Promise<unknown>): Effect.Effect<HealthCheck, never> =>
+  Effect.gen(function* () {
+    const start = Date.now()
+    const latencyMs = () => Date.now() - start
+    return yield* Effect.tryPromise({ try: run, catch: (cause) => cause }).pipe(
+      Effect.map(() => ({ healthy: true, latencyMs: latencyMs() })),
+      Effect.catch(() => Effect.succeed({ healthy: false, latencyMs: latencyMs() })),
+    )
+  })
+
 // Health check with deep dependency probes
 app.get("/health", async (c) => {
-  const d1 = await checkD1(c.env.DB)
-  const kv = await checkKV(c.env.CACHE)
-  const r2 = await checkR2(c.env.STORAGE)
-  const checks = { d1, kv, r2 }
+  // Independent probes: run concurrently so health latency is max(), not sum().
+  const checks = await runEffect(
+    Effect.all(
+      {
+        d1: probe(async () => {
+          await c.env.DB.prepare("SELECT 1").first()
+        }),
+        kv: probe(async () => {
+          await c.env.CACHE.get("health-check-probe")
+        }),
+        r2: probe(async () => {
+          await c.env.STORAGE.list({ limit: 1 })
+        }),
+      },
+      { concurrency: "unbounded" },
+    ),
+  )
   const allHealthy = Object.values(checks).every((check) => check.healthy)
   return c.json(
     {
@@ -155,36 +193,6 @@ app.get("/health", async (c) => {
     allHealthy ? 200 : 503,
   )
 })
-
-async function checkD1(db: D1Database): Promise<{ healthy: boolean; latencyMs: number }> {
-  const start = Date.now()
-  try {
-    await db.prepare("SELECT 1").first()
-    return { healthy: true, latencyMs: Date.now() - start }
-  } catch {
-    return { healthy: false, latencyMs: Date.now() - start }
-  }
-}
-
-async function checkKV(kv: KVNamespace): Promise<{ healthy: boolean; latencyMs: number }> {
-  const start = Date.now()
-  try {
-    await kv.get("health-check-probe")
-    return { healthy: true, latencyMs: Date.now() - start }
-  } catch {
-    return { healthy: false, latencyMs: Date.now() - start }
-  }
-}
-
-async function checkR2(r2: R2Bucket): Promise<{ healthy: boolean; latencyMs: number }> {
-  const start = Date.now()
-  try {
-    await r2.list({ limit: 1 })
-    return { healthy: true, latencyMs: Date.now() - start }
-  } catch {
-    return { healthy: false, latencyMs: Date.now() - start }
-  }
-}
 
 // ─── WebSocket upgrade routes (Phase-0 G1) ──────────────────────────────────
 // Transport plumbing only: upgrades are routed to the Durable Objects, which
@@ -297,6 +305,15 @@ const worker = {
 
   async scheduled(event: ScheduledEvent, env: Bindings, ctx: ExecutionContext) {
     await handleScheduled(event, env, ctx)
+    // Storage hygiene: price_cache rows past the read freshness window are
+    // never served again; prune them in bounded batches (db/prune.ts).
+    ctx.waitUntil(
+      pruneStalePriceCache(env.DB)
+        .then((deleted) => {
+          if (deleted > 0) console.log(`[Prune] deleted ${deleted} stale price_cache row(s)`)
+        })
+        .catch((err) => console.error("Cron price-cache prune error:", err)),
+    )
   },
 }
 

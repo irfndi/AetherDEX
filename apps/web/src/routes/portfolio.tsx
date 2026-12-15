@@ -1,10 +1,10 @@
-import { useAppKit } from "@reown/appkit/react"
 import { createFileRoute } from "@tanstack/react-router"
 import { useEffect, useState } from "react"
 import { useAccount } from "wagmi"
 import { Button } from "../components/ui/Button"
 import { Card, CardBody, CardTitle } from "../components/ui/Card"
 import { PageHeader } from "../components/ui/PageHeader"
+import { requestWalletConnect } from "../components/WalletConnect"
 
 export const Route = createFileRoute("/portfolio")({
   component: PortfolioPage,
@@ -71,7 +71,6 @@ function isPortfolioResponse(value: unknown): value is { positions: PortfolioPos
 }
 
 function PortfolioPage() {
-  const { open } = useAppKit()
   const { address, isConnected } = useAccount()
   const [positions, setPositions] = useState<PortfolioPosition[]>([])
   const [isPending, setIsPending] = useState(false)
@@ -145,7 +144,7 @@ function PortfolioPage() {
         isConnected={isConnected}
         isError={isError}
         isPending={isPending}
-        onConnect={() => open()}
+        onConnect={() => requestWalletConnect()}
         onRetry={() => setReloadKey((key) => key + 1)}
         positions={positions}
       />

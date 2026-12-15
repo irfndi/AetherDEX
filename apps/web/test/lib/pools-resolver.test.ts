@@ -1,4 +1,3 @@
-import { Effect } from "effect"
 import { describe, expect, it, vi } from "vitest"
 import { listPools } from "../../src/lib/api"
 import { poolsQueryOptions } from "../../src/lib/pools-query"
@@ -46,9 +45,9 @@ describe("shared typed pools resolver", () => {
     ])
   })
 
-  it("decodes a valid payload through the shared PoolListResponseSchema", async () => {
+  it("accepts a valid payload matching the shared PoolListResponse shape", async () => {
     respondJson(validPayload)
-    const result = await Effect.runPromise(listPools(25))
+    const result = await listPools(25)
     expect(result.count).toBe(1)
     expect(result.pools[0]?.poolId).toBe("0xabc")
     expect(result.pools[0]?.isActive).toBe(true)
@@ -85,15 +84,15 @@ describe("shared typed pools resolver", () => {
 
   it("sends sortBy and filterToken query params when provided", async () => {
     respondJson(validPayload)
-    await Effect.runPromise(listPools(10, 5, { sortBy: "fees", filterToken: "0xtok" }))
+    await listPools(10, 5, { sortBy: "fees", filterToken: "0xtok" })
     const lastFetchCall = vi.mocked(globalThis.fetch).mock.calls.at(-1)
     const url = String(lastFetchCall?.[0])
     expect(url).toContain("sortBy=fees")
     expect(url).toContain("filterToken=0xtok")
   })
 
-  it("rejects payloads that violate the shared schema", async () => {
+  it("rejects payloads that violate the shared Pool shape", async () => {
     respondJson({ pools: [{ not: "a pool" }], count: 1 })
-    await expect(Effect.runPromise(listPools())).rejects.toBeTruthy()
+    await expect(listPools()).rejects.toBeTruthy()
   })
 })

@@ -2,7 +2,7 @@
   "name": "@aetherdex/shared",
   "version": "0.1.0",
   "private": true,
-  "description": "Shared typed API contract (RpcGroup + Schemas) for AetherDEX — private workspace-only package consumed as raw TS by Bun tooling; effect pinned to the workspace beta (4.0.0-beta.100), upgrade deliberately with a workspace-wide typecheck",
+  "description": "Shared typed API contract (RpcGroup + Schemas) for AetherDEX — private workspace-only package consumed as raw TS by Bun tooling; effect pinned to the workspace GA (4.2.1), upgrade deliberately with a workspace-wide typecheck",
   "type": "module",
   "main": "src/index.ts",
   "exports": {
@@ -15,11 +15,11 @@
     "lint:fix": "biome check --write ."
   },
   "dependencies": {
-    "effect": "4.0.0-beta.100"
+    "effect": "4.2.1"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.5.5",
-    "@types/node": "^26.1.1",
+    "@biomejs/biome": "2.6.11",
+    "@types/node": "^26.6.12",
     "typescript": "^7.0.2"
   },
   "engines": {

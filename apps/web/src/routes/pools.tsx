@@ -1,7 +1,7 @@
 import type { Pool } from "@aetherdex/shared"
 import { useQuery } from "@tanstack/react-query"
 import { createFileRoute, Link, Outlet, useRouterState } from "@tanstack/react-router"
-import { useEffect, useMemo, useState } from "react"
+import { memo, useCallback, useEffect, useMemo, useState } from "react"
 import { TokenChip } from "../components/TokenChip"
 import { Card, CardBody } from "../components/ui/Card"
 import { Input } from "../components/ui/Input"
@@ -37,6 +37,8 @@ export const Route = createFileRoute("/pools")({
 
 const API_URL = import.meta.env.VITE_API_URL ?? "http://localhost:8080/api/v1"
 
+const EMPTY_POOLS: readonly Pool[] = []
+
 function PoolsPage() {
   const pathname = useRouterState({ select: (state) => state.location.pathname })
 
@@ -62,7 +64,10 @@ function PoolsIndexPage() {
       filterToken: filterToken === "" ? undefined : filterToken,
     }),
   )
-  const pools = data?.pools ?? []
+  const pools = data?.pools ?? EMPTY_POOLS
+  const handleRetry = useCallback(() => {
+    void refetch()
+  }, [refetch])
 
   const { data: tokenList } = useQuery({
     queryKey: ["tokens", "verified"],
@@ -108,7 +113,7 @@ function PoolsIndexPage() {
           />
         </form>
         <fieldset className="flex flex-col gap-1">
-          <legend className="label-text text-xs">Sort by</legend>
+          <legend className="text-xs">Sort by</legend>
           <div className="flex flex-wrap gap-1" id="sort-select">
             {SORT_OPTIONS.map((opt) => (
               <button
@@ -124,7 +129,7 @@ function PoolsIndexPage() {
         </fieldset>
       </div>
 
-      <PoolsResults isPending={isPending} isError={isError} pools={pools} tokens={tokens} onRetry={() => refetch()} />
+      <PoolsResults isPending={isPending} isError={isError} pools={pools} tokens={tokens} onRetry={handleRetry} />
     </div>
   )
 }
@@ -137,7 +142,15 @@ interface PoolsResultsProps {
   onRetry: () => void
 }
 
-export function PoolsResults({ isPending, isError, pools, tokens, onRetry }: PoolsResultsProps) {
+// Memoized: typing in the filter box re-renders the page per keystroke, but
+// the 50-card results grid only needs to re-render when its inputs change.
+export const PoolsResults = memo(function PoolsResults({
+  isPending,
+  isError,
+  pools,
+  tokens,
+  onRetry,
+}: PoolsResultsProps) {
   if (isPending) {
     return (
       <div className="flex items-center justify-center gap-3 py-12" role="status" aria-label="Loading pools">
@@ -210,7 +223,7 @@ export function PoolsResults({ isPending, isError, pools, tokens, onRetry }: Poo
       })}
     </div>
   )
-}
+})
 
 function formatUsd(value: number): string {
   if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(2)}M`

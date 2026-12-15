@@ -92,7 +92,18 @@ export interface StateViewReaderConfig {
    * tick for initialized ticks. Windowed scan until the Phase-3 indexer.
    */
   readonly tickScanEachSide: number
+  /**
+   * Multicall3 deployment used to batch tick probes into single eth_calls.
+   * Defaults to the canonical Multicall3 address; override per deployment.
+   */
+  readonly multicall3Address?: `0x${string}`
+  /** Ticks per batched Multicall3 probe (default 100). */
+  readonly tickProbeBatchSize?: number
 }
+
+/** Canonical Multicall3 deployment present on virtually every EVM chain. */
+const DEFAULT_MULTICALL3_ADDRESS = "0xca11bde05977b3631167028862be2a173976ca11" as `0x${string}`
+const DEFAULT_TICK_PROBE_BATCH_SIZE = 100
 
 export interface StateViewClient {
   readonly getChainId: () => Promise<number>
@@ -104,6 +115,18 @@ export interface StateViewClient {
     tick: number,
     blockNumber: bigint,
   ) => Promise<readonly [bigint, bigint]>
+  /**
+   * Optional bulk probe: resolve many ticks in ONE RPC round trip (Multicall3
+   * `aggregate3` in the default factory). When absent — or when the bulk call
+   * fails (e.g. Multicall3 not deployed on the chain) — the reader falls back
+   * to the bounded per-tick probe loop, so injected test doubles that only
+   * implement `getTickLiquidity` keep working unchanged.
+   */
+  readonly getTickLiquidityBatch?: (
+    poolId: `0x${string}`,
+    ticks: readonly number[],
+    blockNumber: bigint,
+  ) => Promise<readonly (readonly [bigint, bigint])[]>
 }
 
 export type StateViewClientFactory = (config: StateViewReaderConfig) => StateViewClient
@@ -189,6 +212,25 @@ const defaultStateViewClientFactory: StateViewClientFactory = (config) => {
       })
       return [result[0], result[1]]
     },
+    getTickLiquidityBatch: async (poolId, ticks, blockNumber) => {
+      // One eth_call to Multicall3 for the whole chunk instead of one
+      // eth_call per tick. allowFailure maps a reverting sub-call to a
+      // zero result for that tick (getTickLiquidity does not revert on
+      // uninitialized ticks — it returns zeros — so a failure here means
+      // the tick carries no liquidity either way).
+      const results = await client.multicall({
+        allowFailure: true,
+        blockNumber,
+        multicallAddress: config.multicall3Address ?? DEFAULT_MULTICALL3_ADDRESS,
+        contracts: ticks.map((tick) => ({
+          address: config.stateViewAddress,
+          abi: STATE_VIEW_ABI,
+          functionName: "getTickLiquidity" as const,
+          args: [poolId, tick] as const,
+        })),
+      })
+      return results.map((r) => (r.status === "success" ? ([r.result[0], r.result[1]] as const) : ([0n, 0n] as const)))
+    },
   }
 }
 
@@ -201,6 +243,17 @@ export const makeStateViewReaderLayer = (
     Effect.sync((): ChainStateReader => {
       const client = clientFactory(config)
       const scan = Math.min(Math.max(config.tickScanEachSide, 1), MAX_SCAN_EACH_SIDE)
+      const probeBatchSize = Math.max(1, Math.min(config.tickProbeBatchSize ?? DEFAULT_TICK_PROBE_BATCH_SIZE, 500))
+      // An RPC endpoint's chain id is immutable for the life of the client, so
+      // the mismatch check needs ONE eth_chainId call per reader instead of
+      // one per quote. Concurrent first calls may both probe — benign.
+      let verifiedChainId: number | null = null
+      // Pool state is a pure function of (pool, block): repeated reads within
+      // the same block (quote + simulation, retries) reuse the snapshot
+      // instead of re-probing every tick. Bounded FIFO; entries go stale
+      // only with the block number itself, which is re-fetched per call.
+      const MAX_CACHED_SNAPSHOTS = 64
+      const snapshotCache = new Map<string, PoolChainState>()
 
       const getPoolState = (key: PoolKeyParams): Effect.Effect<PoolChainState, OnChainReadError> =>
         Effect.gen(function* () {
@@ -214,11 +267,15 @@ export const makeStateViewReaderLayer = (
           })) as `0x${string}`
 
           // 1. Pin every StateView read to one verified chain and block.
-          const [rpcChainId, blockNumber] = yield* Effect.tryPromise({
-            try: () => Promise.all([client.getChainId(), client.getBlockNumber()]),
-            catch: (e) =>
-              new OnChainReadError("rpc_error", `RPC snapshot failed: ${e instanceof Error ? e.message : String(e)}`),
-          })
+          //    Chain verification is memoized (see above); the block number is
+          //    still fetched per call so every read pins to a fresh block.
+          const rpcChainId =
+            verifiedChainId ??
+            (yield* Effect.tryPromise({
+              try: () => client.getChainId(),
+              catch: (e) =>
+                new OnChainReadError("rpc_error", `RPC snapshot failed: ${e instanceof Error ? e.message : String(e)}`),
+            }))
           if (rpcChainId !== config.chainId) {
             return yield* Effect.fail(
               new OnChainReadError(
@@ -227,6 +284,17 @@ export const makeStateViewReaderLayer = (
               ),
             )
           }
+          verifiedChainId = rpcChainId
+
+          const blockNumber = yield* Effect.tryPromise({
+            try: () => client.getBlockNumber(),
+            catch: (e) =>
+              new OnChainReadError("rpc_error", `RPC snapshot failed: ${e instanceof Error ? e.message : String(e)}`),
+          })
+
+          const cacheKey = `${poolId}:${blockNumber}`
+          const cached = snapshotCache.get(cacheKey)
+          if (cached) return cached
 
           const [slot0, liquidity] = yield* Effect.tryPromise({
             try: () => Promise.all([client.getSlot0(poolId, blockNumber), client.getLiquidity(poolId, blockNumber)]),
@@ -253,21 +321,47 @@ export const makeStateViewReaderLayer = (
             candidates.push(anchor + k * spacing)
           }
 
-          // Windowed per-tick `getTickLiquidity` probes (Phase-3 indexer replaces
-          // this scan; no multicall3 dependency needed for the probes). Bounded
-          // concurrency: scan can reach 2*512+1 candidates, and firing all of
-          // them at once would trip public RPC rate limits (the whole scan then
-          // fails with rpc_error instead of degrading).
-          const TICK_SCAN_CONCURRENCY = 20
-          const tickResults: (readonly [bigint, bigint])[] = []
-          for (let i = 0; i < candidates.length; i += TICK_SCAN_CONCURRENCY) {
-            const chunk = candidates.slice(i, i + TICK_SCAN_CONCURRENCY)
-            const chunkResults = yield* Effect.tryPromise({
-              try: () => Promise.all(chunk.map((t) => client.getTickLiquidity(poolId, t, blockNumber))),
-              catch: (e) =>
-                new OnChainReadError("rpc_error", `Tick scan failed: ${e instanceof Error ? e.message : String(e)}`),
-            })
-            tickResults.push(...chunkResults)
+          // Windowed tick probes (Phase-3 indexer replaces this scan). Preferred
+          // path batches probes through Multicall3 — one eth_call per chunk of
+          // `probeBatchSize` ticks, a bounded number in flight — instead of one
+          // eth_call per candidate tick (1025 at the max scan). If the batch
+          // surface is absent or fails (Multicall3 undeployed), fall back to the
+          // bounded per-tick loop: concurrency capped at 20 so a 1025-candidate
+          // scan cannot trip public RPC rate limits all at once.
+          let tickResults: (readonly [bigint, bigint])[] | null = null
+          if (client.getTickLiquidityBatch) {
+            const batch = client.getTickLiquidityBatch
+            const chunks: number[][] = []
+            for (let i = 0; i < candidates.length; i += probeBatchSize) {
+              chunks.push(candidates.slice(i, i + probeBatchSize))
+            }
+            const batched = yield* Effect.result(
+              Effect.forEach(
+                chunks,
+                (chunk) =>
+                  Effect.tryPromise({
+                    try: () => batch(poolId, chunk, blockNumber),
+                    catch: (e) => new OnChainReadError("rpc_error", String(e)),
+                  }),
+                { concurrency: 8 },
+              ),
+            )
+            if (batched._tag === "Success") {
+              tickResults = batched.success.flat()
+            }
+          }
+          if (tickResults === null) {
+            const TICK_SCAN_CONCURRENCY = 20
+            tickResults = []
+            for (let i = 0; i < candidates.length; i += TICK_SCAN_CONCURRENCY) {
+              const chunk = candidates.slice(i, i + TICK_SCAN_CONCURRENCY)
+              const chunkResults = yield* Effect.tryPromise({
+                try: () => Promise.all(chunk.map((t) => client.getTickLiquidity(poolId, t, blockNumber))),
+                catch: (e) =>
+                  new OnChainReadError("rpc_error", `Tick scan failed: ${e instanceof Error ? e.message : String(e)}`),
+              })
+              tickResults.push(...chunkResults)
+            }
           }
 
           const initializedTicks: InitializedTick[] = candidates
@@ -282,7 +376,13 @@ export const makeStateViewReaderLayer = (
           // rejected by the quote engine (ticks outside are unverified, not "uninitialized").
           const verifiedTickWindow: readonly [number, number] = [anchor - scan * spacing, anchor + scan * spacing]
 
-          return { sqrtPriceX96, tick, liquidity, initializedTicks, verifiedTickWindow }
+          const snapshot: PoolChainState = { sqrtPriceX96, tick, liquidity, initializedTicks, verifiedTickWindow }
+          snapshotCache.set(cacheKey, snapshot)
+          if (snapshotCache.size > MAX_CACHED_SNAPSHOTS) {
+            const oldest = snapshotCache.keys().next().value
+            if (oldest !== undefined) snapshotCache.delete(oldest)
+          }
+          return snapshot
         })
 
       return { getPoolState }
