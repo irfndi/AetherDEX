@@ -135,6 +135,25 @@ describe("PriceTicker", () => {
     expect(screen.getByText("$2.0000")).toBeTruthy()
   })
 
+  it("labels the waiting state before the first frame and Live after it", async () => {
+    vi.stubGlobal("WebSocket", TickerSocket)
+    render(<PriceTicker tokenAddress="0xabc" wsUrl="ws://localhost:8080/ws/prices/0xabc?chainId=1" />)
+
+    await waitFor(() => {
+      expect(TickerSocket.instances.length).toBe(1)
+    })
+    // The fake socket opens on a zero timer, so by assertion time the honest
+    // pre-frame label is "Waiting for price" (before open it is "Connecting").
+    await waitFor(() => expect(screen.getByText(/Waiting for price|Connecting/)).toBeTruthy())
+
+    const socket = firstSocket()
+    await act(async () => {
+      deliverFrame(socket, { type: "tick", data: { tokenAddress: "0xabc", price: 5 } })
+    })
+    await waitFor(() => expect(screen.getByText("Live")).toBeTruthy())
+    expect(screen.getByText("$5.0000")).toBeTruthy()
+  })
+
   it("renders the connection-failed state when the socket errors before any data", async () => {
     vi.stubGlobal("WebSocket", TickerSocket)
     render(<PriceTicker tokenAddress="0xabc" wsUrl="ws://localhost:8080/ws/prices/0xabc?chainId=1" />)

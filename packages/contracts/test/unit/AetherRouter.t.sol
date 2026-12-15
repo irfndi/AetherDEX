@@ -452,8 +452,9 @@ contract AetherRouterTest is Test {
         assertEq(token1.balanceOf(user), token1Before + 0.1 ether);
         assertEq(token0.balanceOf(TREASURY), 0.001 ether, "treasury receives the exact 0.1% entry fee on the input");
         PoolKey memory key = _testPoolKey();
+        // Owner-bound ledger id (post salt-hardening): keccak256(poolId, owner, ticks, callerSalt).
         bytes32 positionId =
-            keccak256(abi.encode(keccak256(abi.encode(key)), int24(-887220), int24(887220), bytes32(0)));
+            keccak256(abi.encode(keccak256(abi.encode(key)), user, int24(-887220), int24(887220), bytes32(0)));
         assertEq(router.positionOwner(positionId), user);
     }
 
@@ -498,8 +499,9 @@ contract AetherRouterTest is Test {
         vm.prank(user);
         router.removeLiquidity(_testPoolKey(), partialParams, 0, 0, block.timestamp + 100);
 
-        bytes32 positionId =
-            keccak256(abi.encode(keccak256(abi.encode(_testPoolKey())), int24(-887220), int24(887220), bytes32(0)));
+        bytes32 positionId = keccak256(
+            abi.encode(keccak256(abi.encode(_testPoolKey())), user, int24(-887220), int24(887220), bytes32(0))
+        );
         assertEq(router.positionOwner(positionId), user);
         assertEq(router.positionLiquidity(positionId), 0.6 ether);
     }

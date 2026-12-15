@@ -768,4 +768,153 @@ export const deletePositionPolicy = (chainId: number, policyId: number, userAddr
       RETURNING id
     `
     return rows.length > 0
+export interface UserPositionProfitabilityInput {
+  readonly chainId: number
+  readonly protocol: "v3" | "v4"
+  readonly tokenId: string | null
+  readonly poolId: string
+  readonly ownerAddress: string
+  readonly isActive: boolean
+  readonly tickLower: number
+  readonly tickUpper: number
+  readonly liquidity: string
+  readonly amount0: string
+  readonly amount1: string
+  readonly depositedAmount0: string | null
+  readonly depositedAmount1: string | null
+  readonly costBasisToken0: string
+  readonly costBasisToken1: string
+  readonly feesEarnedToken0: string
+  readonly feesEarnedToken1: string
+  readonly feesCollectedToken0: string | null
+  readonly feesCollectedToken1: string | null
+  readonly feesUsd: number | null
+  readonly costBasisUsd: number | null
+  readonly entryBlockNumber: number | null
+  readonly entryTick: number | null
+  readonly entrySqrtPriceX96: string | null
+  readonly poolToken0Address: string | null
+  readonly poolToken1Address: string | null
+  readonly poolToken0Symbol: string | null
+  readonly poolToken1Symbol: string | null
+  readonly poolFee: number | null
+  readonly poolCurrentTick: number | null
+  readonly poolCurrentSqrtPriceX96: string | null
+  readonly gasCostWeiTotal: string | null
+  readonly gasKnownEventCount: number
+  readonly gasEventCount: number
+}
+
+/**
+ * Bounded by-user profitability inputs in two queries total (positions +
+ * their gas events), instead of one profitability query per position.
+ * Active positions only, chain-qualified, newest first. NULL 0012 fields
+ * stay NULL so callers can surface data gaps instead of inventing values.
+ */
+export const listUserPositionProfitabilityInputs = (chainId: number, ownerAddress: string, limit = 100) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    const bounded = clampLimit(limit, 100, 200)
+    const rows = yield* sql`
+      SELECT liquidity_positions.token_id AS token_id, liquidity_positions.chain_id AS chain_id,
+             liquidity_positions.protocol AS protocol, liquidity_positions.user_address AS user_address,
+             liquidity_positions.pool_id AS pool_id, liquidity_positions.tick_lower AS tick_lower,
+             liquidity_positions.tick_upper AS tick_upper, liquidity_positions.liquidity AS liquidity,
+             liquidity_positions.amount0 AS amount0, liquidity_positions.amount1 AS amount1,
+             liquidity_positions.fees_earned_token0 AS fees_earned_token0,
+             liquidity_positions.fees_earned_token1 AS fees_earned_token1,
+             liquidity_positions.cost_basis_token0 AS cost_basis_token0,
+             liquidity_positions.cost_basis_token1 AS cost_basis_token1,
+             liquidity_positions.deposited_amount0 AS deposited_amount0,
+             liquidity_positions.deposited_amount1 AS deposited_amount1,
+             liquidity_positions.fees_collected_token0 AS fees_collected_token0,
+             liquidity_positions.fees_collected_token1 AS fees_collected_token1,
+             liquidity_positions.entry_block_number AS entry_block_number,
+             liquidity_positions.entry_tick AS entry_tick,
+             liquidity_positions.entry_sqrt_price_x96 AS entry_sqrt_price_x96,
+             liquidity_positions.fees_usd AS fees_usd, liquidity_positions.cost_basis_usd AS cost_basis_usd,
+             liquidity_positions.is_active AS is_active,
+             pools.token0_address AS pool_token0_address, pools.token1_address AS pool_token1_address,
+             pools.fee AS pool_fee, pools.current_tick AS pool_current_tick,
+             pools.sqrt_price_x96 AS pool_current_sqrt_price_x96,
+             token0.symbol AS pool_token0_symbol, token1.symbol AS pool_token1_symbol
+      FROM liquidity_positions
+      LEFT JOIN pools ON pools.chain_id = liquidity_positions.chain_id AND pools.pool_id = liquidity_positions.pool_id
+      LEFT JOIN tokens token0 ON token0.chain_id = liquidity_positions.chain_id
+        AND token0.address = pools.token0_address
+      LEFT JOIN tokens token1 ON token1.chain_id = liquidity_positions.chain_id
+        AND token1.address = pools.token1_address
+      WHERE liquidity_positions.chain_id = ${chainId}
+        AND LOWER(liquidity_positions.user_address) = LOWER(${ownerAddress})
+        AND liquidity_positions.is_active = 1
+      ORDER BY liquidity_positions.created_at DESC
+      LIMIT ${bounded}
+    `
+    const gasRows = yield* sql`
+      SELECT liquidity_positions.protocol AS protocol, liquidity_positions.token_id AS token_id,
+             liquidity_events.gas_cost_wei AS gas_cost_wei
+      FROM liquidity_positions
+      JOIN liquidity_events ON liquidity_events.chain_id = liquidity_positions.chain_id
+        AND liquidity_events.protocol = liquidity_positions.protocol
+        AND liquidity_events.token_id = liquidity_positions.token_id
+      WHERE liquidity_positions.chain_id = ${chainId}
+        AND LOWER(liquidity_positions.user_address) = LOWER(${ownerAddress})
+        AND liquidity_positions.is_active = 1
+        AND liquidity_positions.token_id IS NOT NULL
+    `
+    const gasByKey = new Map<string, { total: bigint | null; known: number; count: number }>()
+    for (const raw of gasRows) {
+      const row = raw as Record<string, unknown>
+      const key = `${row.protocol as string}:${row.token_id as string}`
+      const entry = gasByKey.get(key) ?? { total: null, known: 0, count: 0 }
+      entry.count += 1
+      const cost = row.gas_cost_wei as string | null
+      if (cost !== null) {
+        entry.known += 1
+        entry.total = (entry.total ?? 0n) + BigInt(cost)
+      }
+      gasByKey.set(key, entry)
+    }
+    return rows.map((raw) => {
+      const row = raw as Record<string, unknown>
+      const position = rowToLiquidityPosition(row)
+      const tokenId = position.tokenId ?? null
+      const gas = tokenId === null ? undefined : gasByKey.get(`${position.protocol}:${tokenId}`)
+      return {
+        chainId: position.chainId,
+        protocol: position.protocol,
+        tokenId,
+        poolId: position.poolId,
+        ownerAddress: position.userAddress,
+        isActive: position.isActive,
+        tickLower: position.tickLower,
+        tickUpper: position.tickUpper,
+        liquidity: position.liquidity,
+        amount0: position.amount0,
+        amount1: position.amount1,
+        depositedAmount0: position.depositedAmount0 ?? null,
+        depositedAmount1: position.depositedAmount1 ?? null,
+        costBasisToken0: position.costBasisToken0,
+        costBasisToken1: position.costBasisToken1,
+        feesEarnedToken0: position.feesEarnedToken0,
+        feesEarnedToken1: position.feesEarnedToken1,
+        feesCollectedToken0: position.feesCollectedToken0 ?? null,
+        feesCollectedToken1: position.feesCollectedToken1 ?? null,
+        feesUsd: position.feesUsd ?? null,
+        costBasisUsd: position.costBasisUsd ?? null,
+        entryBlockNumber: position.entryBlockNumber ?? null,
+        entryTick: position.entryTick ?? null,
+        entrySqrtPriceX96: position.entrySqrtPriceX96 ?? null,
+        poolToken0Address: (row.pool_token0_address as string | null) ?? null,
+        poolToken1Address: (row.pool_token1_address as string | null) ?? null,
+        poolToken0Symbol: (row.pool_token0_symbol as string | null) ?? null,
+        poolToken1Symbol: (row.pool_token1_symbol as string | null) ?? null,
+        poolFee: (row.pool_fee as number | null) ?? null,
+        poolCurrentTick: (row.pool_current_tick as number | null) ?? null,
+        poolCurrentSqrtPriceX96: (row.pool_current_sqrt_price_x96 as string | null) ?? null,
+        gasCostWeiTotal: gas?.total === null || gas === undefined ? null : gas.total.toString(),
+        gasKnownEventCount: gas?.known ?? 0,
+        gasEventCount: gas?.count ?? 0,
+      } satisfies UserPositionProfitabilityInput
+    })
   })

@@ -288,7 +288,7 @@ describe("TokenSearch", () => {
     await waitFor(() => expect(screen.getByText("USDC")).toBeDefined())
   })
 
-  it("clears results and the spinner when the search request fails", async () => {
+  it("clears results and the spinner when the search request fails, with a distinct error and retry", async () => {
     const user = userEvent.setup()
     render(<TokenSearch onSelect={vi.fn()} />)
     await user.click(screen.getByText("Select token"))
@@ -297,9 +297,35 @@ describe("TokenSearch", () => {
     vi.mocked(fetch).mockRejectedValueOnce(new Error("network down"))
     const input = screen.getByPlaceholderText("Search token")
     await user.type(input, "WETH")
-    await waitFor(() => expect(screen.getByText("No tokens found")).toBeDefined())
+    // A failed search is not an empty result: it says so and offers a retry.
+    await waitFor(() => expect(screen.getByText(/Token search failed/)).toBeDefined())
+    expect(screen.queryByText("No tokens found")).toBeNull()
     expect(screen.queryByText("Searching…")).toBeNull()
     expect(screen.queryByText("WETH")).toBeNull()
+    expect(screen.getByRole("button", { name: "Retry token search" })).toBeDefined()
+  })
+
+  it("selects a token from the keyboard with arrow keys and Enter", async () => {
+    const user = userEvent.setup()
+    const onSelect = vi.fn()
+    render(<TokenSearch onSelect={onSelect} />)
+    await user.click(screen.getByText("Select token"))
+    await waitFor(() => expect(screen.getByText("USDC")).toBeDefined())
+
+    // Default list order is USDC, WETH, USDT, DAI in this fixture.
+    await user.keyboard("{ArrowDown}{ArrowDown}{Enter}")
+    expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ symbol: "WETH" }))
+  })
+
+  it("closes the dropdown on Escape and returns focus to the trigger", async () => {
+    const user = userEvent.setup()
+    render(<TokenSearch onSelect={vi.fn()} />)
+    await user.click(screen.getByText("Select token"))
+    await waitFor(() => expect(screen.getByText("USDC")).toBeDefined())
+
+    await user.keyboard("{Escape}")
+    await waitFor(() => expect(screen.queryByText("USDC")).toBeNull())
+    expect(document.activeElement?.textContent).toContain("Select token")
   })
 
   it("shows no tokens found for an unknown pasted address", async () => {
