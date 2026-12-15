@@ -66,11 +66,28 @@ function RootComponent() {
         <Outlet />
       </main>
       <footer className="border-t hairline py-6">
-        <div className="container mx-auto flex flex-wrap items-center justify-between gap-2 px-4 text-xs text-base-content/40">
-          <p>
-            Aether<span className="text-primary">.</span> — autonomous concentrated liquidity on Uniswap V4
+        <div className="container mx-auto space-y-2 px-4 text-xs text-base-content/60">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p>
+              Aether<span className="text-primary">.</span> · autonomous concentrated liquidity on Uniswap V4
+            </p>
+            <nav aria-label="Legal" className="flex flex-wrap items-center gap-x-4 gap-y-1">
+              <Link to="/terms" className="font-medium text-base-content/80 hover:text-base-content hover:underline">
+                Terms of use
+              </Link>
+              <Link to="/privacy" className="font-medium text-base-content/80 hover:text-base-content hover:underline">
+                Privacy policy
+              </Link>
+              <Link to="/risk" className="font-medium text-base-content/80 hover:text-base-content hover:underline">
+                Risk disclosures
+              </Link>
+            </nav>
+          </div>
+          <p className="leading-5">
+            Unaudited pre-deployment software. A 0.1% entry fee applies to deposits routed through the AetherDEX router
+            and the v3 zap; swaps carry no AetherDEX protocol fee (pool fees go to LPs). Custody depends on the deposit
+            path, so read the risk disclosures before signing.
           </p>
-          <p className="font-mono">Non-custodial · bps on-chain · no token</p>
         </div>
       </footer>
       {import.meta.env.DEV && import.meta.env.VITE_SHOW_ROUTER_DEVTOOLS === "true" && TanStackRouterDevtools ? (
