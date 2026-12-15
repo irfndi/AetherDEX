@@ -31,9 +31,9 @@
 
 ## PR map
 
-| PR | Branch | Content | Status |
-|----|--------|---------|--------|
-| [#301](https://github.com/irfndi/AetherDEX/pull/301) | explore/alps-farm-refactor | Exploration plan + decisions + Workstream docs + README | open (docs) |
-| [#302](https://github.com/irfndi/AetherDEX/pull/302) | feat/effect-v4-toolchain | Workstream P — toolchain + Effect v4 | open, build green |
-| [#303](https://github.com/irfndi/AetherDEX/pull/303) | chore/ci-modernize | Workstream C — CI/CD modernization | open, needs owner RENOVATE_TOKEN + branch protection to merge |
-| [#304](https://github.com/irfndi/AetherDEX/pull/304) | chore/beads-setup | beads tracker setup (this roadmap + `.beads` gitignore) | open |
+| PR                                                   | Branch                     | Content                                                 | Status                                                        |
+| ---------------------------------------------------- | -------------------------- | ------------------------------------------------------- | ------------------------------------------------------------- |
+| [#301](https://github.com/irfndi/AetherDEX/pull/301) | explore/alps-farm-refactor | Exploration plan + decisions + Workstream docs + README | open (docs)                                                   |
+| [#302](https://github.com/irfndi/AetherDEX/pull/302) | feat/effect-v4-toolchain   | Workstream P — toolchain + Effect v4                    | open, build green                                             |
+| [#303](https://github.com/irfndi/AetherDEX/pull/303) | chore/ci-modernize         | Workstream C — CI/CD modernization                      | open, needs owner RENOVATE_TOKEN + branch protection to merge |
+| [#304](https://github.com/irfndi/AetherDEX/pull/304) | chore/beads-setup          | beads tracker setup (this roadmap + `.beads` gitignore) | open                                                          |

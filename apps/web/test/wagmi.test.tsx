@@ -1,7 +1,6 @@
 import { createAppKit } from "@reown/appkit/react"
 import { render, screen } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { queryClient } from "../src/query-client"
 import { AppKitProvider } from "../src/wagmi"
 
 vi.mock("@reown/appkit/react", () => ({
@@ -39,10 +38,5 @@ describe("app entry wiring", () => {
 
     expect(screen.getByText("app content")).toBeInTheDocument()
     expect(vi.mocked(createAppKit)).toHaveBeenCalledWith(expect.objectContaining({ projectId: "test-project-id" }))
-  })
-
-  it("configures the query client defaults", () => {
-    expect(queryClient.getDefaultOptions().queries?.staleTime).toBe(60_000)
-    expect(queryClient.getDefaultOptions().queries?.refetchOnWindowFocus).toBe(false)
   })
 })

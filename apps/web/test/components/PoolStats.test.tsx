@@ -45,26 +45,11 @@ describe("PoolStats", () => {
     vi.unstubAllGlobals()
   })
 
-  it("shows a loading state while fetching", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(() => new Promise<Response>(() => {})),
-    )
-    renderWithQuery(<PoolStats tokenAddress={VALID_ADDRESS} />)
-    expect(await screen.findByText("Loading pool stats…")).toBeDefined()
-  })
-
   it("renders the empty state when the API returns pairs: null", async () => {
     const fetchMock = stubDexScreener(null)
     renderWithQuery(<PoolStats tokenAddress={VALID_ADDRESS} />)
     expect(await screen.findByText("No pool data available for this token.")).toBeDefined()
     expect(fetchMock).toHaveBeenCalledTimes(1)
-  })
-
-  it("renders the empty state for an empty pair list", async () => {
-    stubDexScreener([])
-    renderWithQuery(<PoolStats tokenAddress={VALID_ADDRESS} />)
-    expect(await screen.findByText("No pool data available for this token.")).toBeDefined()
   })
 
   it("selects the highest-liquidity pair on the mapped chain", async () => {

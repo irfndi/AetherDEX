@@ -1,5 +1,5 @@
 import { Data, Effect, Layer, Option } from "effect"
-import { SqlClient } from "effect/unstable/sql"
+import { SqlClient } from "effect/sql"
 import type { PublicClient } from "viem"
 import { makeDbLayer } from "../db/client"
 import { getIndexerCursor, setIndexerCursor } from "../db/queries"

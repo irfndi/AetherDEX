@@ -8,7 +8,7 @@
  */
 
 import { Effect, Layer } from "effect"
-import { SqlClient } from "effect/unstable/sql"
+import { SqlClient } from "effect/sql"
 import { createPublicClient, http, type PublicClient } from "viem"
 import { makeDbLayer } from "../db/client"
 import { parseChainId } from "../lib/chain-id"

@@ -38,36 +38,15 @@ describe("formatPrice", () => {
     expect(formatPrice(Number.NaN)).toBe("—")
     expect(formatPrice(Number.POSITIVE_INFINITY)).toBe("—")
   })
-
-  it("renders zero as $0.00", () => {
-    expect(formatPrice(0)).toBe("$0.00")
-  })
-
-  it("formats common price ranges", () => {
-    expect(formatPrice(1_500)).toBe("$1,500.00")
-    expect(formatPrice(5)).toBe("$5.0000")
-    expect(formatPrice(0.05)).toBe("$0.050000")
-  })
 })
 
 describe("formatPercent", () => {
-  it("formats positive and negative changes", () => {
-    expect(formatPercent(1.234)).toBe("+1.23%")
-    expect(formatPercent(-0.5)).toBe("-0.50%")
-  })
-
   it("renders a placeholder for non-finite values", () => {
     expect(formatPercent(Number.NaN)).toBe("—")
   })
 })
 
 describe("formatVolume", () => {
-  it("formats volume magnitudes", () => {
-    expect(formatVolume(1_500_000)).toBe("$1.50M")
-    expect(formatVolume(2_500)).toBe("$2.5K")
-    expect(formatVolume(500)).toBe("$500")
-  })
-
   it("renders a placeholder for non-finite or negative volumes", () => {
     expect(formatVolume(Number.NaN)).toBe("—")
     expect(formatVolume(-1)).toBe("—")

@@ -10,7 +10,7 @@
  */
 
 import { Context, Effect, Layer } from "effect"
-import { SqlClient } from "effect/unstable/sql"
+import { SqlClient } from "effect/sql"
 import { MAX_TICK, MIN_TICK } from "./tick-bounds"
 
 // ─── Types ──────────────────────────────────────────────────────────────────

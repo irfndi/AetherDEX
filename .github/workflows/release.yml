@@ -140,7 +140,9 @@ jobs:
         run: |
           # 200 + the built app shell from the Pages origin; VITE_WS_URL non-emptiness
           # is already enforced by the Validate production inputs step above.
-          curl --fail --connect-timeout 10 --max-time 30 --retry 5 --retry-delay 3 --retry-max-time 60 "$SIWE_URI" | grep -q '<div id="root"></div>'
+          # (File, not a pipe: grep -q + pipefail races the producer (SC2337).)
+          curl --fail --connect-timeout 10 --max-time 30 --retry 5 --retry-delay 3 --retry-max-time 60 "$SIWE_URI" -o /tmp/aetherdex-smoke.html
+          grep -q '<div id="root"></div>' /tmp/aetherdex-smoke.html
 
   github-release:
     name: Create GitHub release
