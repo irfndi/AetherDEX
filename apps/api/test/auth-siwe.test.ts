@@ -60,6 +60,37 @@ describe("SIWE verification binding", () => {
     expect(String((error as Error).message)).toBe("SIWE chain mismatch")
   })
 
+  it("accepts Robinhood Chain 4663 when it is in the allowed chain ids (fails later at signature, not chain)", async () => {
+    // Bug caught: SIWE hard-compared chainId === CHAIN_ID, so a wallet on
+    // Robinhood Chain (4663) could never sign in on a Sepolia-primary API.
+    // With 4663 allowlisted, verification must get past the chain gate and
+    // fail only on the (deliberately bogus) signature below.
+    const error = await Effect.runPromise(
+      verifyAndCreateSession(
+        env.SIWE_NONCE,
+        env.CACHE,
+        { message: makeMessage({ chainId: 4663 }), signature: "0x" },
+        { ...config, allowedChainIds: [11155111, 4663] },
+      ).pipe(Effect.provide(KVCacheService.layer), Effect.flip),
+    )
+
+    expect(String((error as Error).message)).not.toBe("SIWE chain mismatch")
+    expect(String((error as Error).message)).toMatch(/signature/i)
+  })
+
+  it("rejects an unknown chain (999999) even when Robinhood 4663 is allowlisted", async () => {
+    const error = await Effect.runPromise(
+      verifyAndCreateSession(
+        env.SIWE_NONCE,
+        env.CACHE,
+        { message: makeMessage({ chainId: 999999 }), signature: "0x" },
+        { ...config, allowedChainIds: [11155111, 4663] },
+      ).pipe(Effect.provide(KVCacheService.layer), Effect.flip),
+    )
+
+    expect(String((error as Error).message)).toBe("SIWE chain mismatch")
+  })
+
   it("rejects a message with an old issued-at time", async () => {
     await env.CACHE.put(
       "siwe-nonce:1234567890",

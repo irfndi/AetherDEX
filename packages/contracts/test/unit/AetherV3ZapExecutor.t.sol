@@ -63,6 +63,7 @@ contract AetherV3ZapExecutorTest is Test {
     V3ZapPositionManagerMock internal positionManager;
     AetherV3ZapExecutor internal executor;
     address internal user = makeAddr("user");
+    address internal constant TREASURY = address(0x7EA5A);
 
     function setUp() public {
         token0 = new V3ZapToken("Token 0", "T0");
@@ -72,7 +73,7 @@ contract AetherV3ZapExecutorTest is Test {
         }
         swapRouter = new V3ZapSwapRouterMock();
         positionManager = new V3ZapPositionManagerMock();
-        executor = new AetherV3ZapExecutor(swapRouter, positionManager);
+        executor = new AetherV3ZapExecutor(swapRouter, positionManager, TREASURY);
         token0.mint(user, 100 ether);
         token0.mint(address(swapRouter), 100 ether);
         token1.mint(address(swapRouter), 100 ether);
@@ -91,10 +92,11 @@ contract AetherV3ZapExecutorTest is Test {
 
         assertEq(tokenId, 1);
         assertEq(liquidity, 1e18);
-        assertEq(amount0, 60 ether);
+        // 100 ether gross - 0.1 ether entry fee = 99.9 net; 40 swapped, 59.9 minted.
+        assertEq(amount0, 59.9 ether);
         assertEq(amount1, 35 ether);
         assertEq(amountOut, 35 ether);
-        assertEq(positionManager.lastAmount0Desired(), 60 ether);
+        assertEq(positionManager.lastAmount0Desired(), 59.9 ether);
         assertEq(positionManager.lastAmount1Desired(), 35 ether);
         assertEq(positionManager.lastRecipient(), user);
         assertEq(token0.balanceOf(user), token0Before - 100 ether);
@@ -116,7 +118,7 @@ contract AetherV3ZapExecutorTest is Test {
         executor.zap(_params(address(token1)));
 
         assertEq(positionManager.lastAmount0Desired(), 25 ether);
-        assertEq(positionManager.lastAmount1Desired(), 60 ether);
+        assertEq(positionManager.lastAmount1Desired(), 59.9 ether);
         assertEq(swapRouter.lastTokenIn(), address(token1));
         assertEq(swapRouter.lastTokenOut(), address(token0));
     }
@@ -141,7 +143,7 @@ contract AetherV3ZapExecutorTest is Test {
         (,, uint256 amount0, uint256 amount1, uint256 amountOut) = executor.zap(_params(address(token0)));
 
         assertEq(amountOut, 35 ether);
-        assertEq(amount0, 60 ether);
+        assertEq(amount0, 59.9 ether);
         assertEq(amount1, 35 ether);
         // Dust stays exactly where it was — not swept into the caller's refund.
         assertEq(token0.balanceOf(address(executor)), 1);

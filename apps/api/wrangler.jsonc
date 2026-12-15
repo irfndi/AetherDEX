@@ -126,6 +126,12 @@
   // on-chain contracts at deploy time and only recorded here for deployment traceability.
   "vars": {
     "CHAIN_ID": "11155111",
+    // Chain allowlist for SIWE/session gating (src/lib/chain-config.ts).
+    // 4663 = Robinhood Chain mainnet, 46630 = its testnet (official public RPC:
+    // https://rpc.mainnet.chain.robinhood.com — prefer an Alchemy RPC in prod).
+    "SUPPORTED_CHAIN_IDS": "1,11155111,8453,84532,4663,46630",
+    "ROBINHOOD_RPC_URL": "",
+    "ROBINHOOD_TESTNET_RPC_URL": "",
     "SIWE_DOMAIN": "aetherdex.io",
     "SIWE_URI": "https://aetherdex.io",
     // Phase 4 (#314) — from Deploy.s.sol summary: ROUTER_ADDRESS, FACTORY_ADDRESS,
@@ -208,6 +214,9 @@
       "name": "aetherdex-api-staging",
       "vars": {
         "CHAIN_ID": "11155111",
+        "SUPPORTED_CHAIN_IDS": "1,11155111,8453,84532,4663,46630",
+        "ROBINHOOD_RPC_URL": "",
+        "ROBINHOOD_TESTNET_RPC_URL": "",
         "SIWE_DOMAIN": "localhost",
         "SIWE_URI": "http://localhost:3000",
         "ROUTER_ADDRESS": "",
@@ -311,6 +320,9 @@
       "name": "aetherdex-api-prod",
       "vars": {
         "CHAIN_ID": "1",
+        "SUPPORTED_CHAIN_IDS": "1,11155111,8453,84532,4663,46630",
+        "ROBINHOOD_RPC_URL": "",
+        "ROBINHOOD_TESTNET_RPC_URL": "",
         "SIWE_DOMAIN": "aetherdex.io",
         "SIWE_URI": "https://aetherdex.io",
         "ROUTER_ADDRESS": "",

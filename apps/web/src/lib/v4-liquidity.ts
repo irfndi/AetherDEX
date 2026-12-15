@@ -1,6 +1,7 @@
 import { Token } from "@uniswap/sdk-core"
 import { Pool, Position } from "@uniswap/v4-sdk"
 import { encodeFunctionData, type Hex } from "viem"
+import { computeProtocolFee } from "./protocol-fee"
 
 const BPS = 10_000n
 const MAX_UINT128 = 2n ** 128n - 1n
@@ -101,7 +102,13 @@ export type V4SwapQuote = {
 export function buildV4SingleSidedCall(input: V4SingleSidedCallInput): V4SingleSidedCall {
   validateInput(input)
   const sdkPool = createV4Pool(input.pool)
-  const remainingInput = input.amountIn - input.swapAmountIn
+  // AetherRouter pulls the GROSS amountIn and charges the 10 bps entry fee
+  // on it before swap/mint (AetherRouter.sol:307-308); only the NET amount
+  // funds the swap + position. Calldata therefore keeps gross `amountIn`
+  // while every derived size (kept input, liquidityDelta, min amounts)
+  // comes from the net split — sizing from gross overstates the position
+  // by ~0.1% and can push swapAmountIn above net, which reverts on-chain.
+  const remainingInput = computeProtocolFee(input.amountIn).amountAfterFee - input.swapAmountIn
   const amount0 = input.zeroForOne ? remainingInput : input.quotedAmountOut
   const amount1 = input.zeroForOne ? input.quotedAmountOut : remainingInput
   const position = Position.fromAmounts({
@@ -159,16 +166,21 @@ export async function findV4SwapAmount(input: {
   readonly amountIn: bigint
   readonly quote: (amountIn: bigint) => Promise<V4SwapQuote>
 }): Promise<{ readonly swapAmountIn: bigint; readonly quote: V4SwapQuote }> {
-  if (input.amountIn < 3n) throw new Error("V4 single-sided amount is too small to split")
+  // Search over the post-fee (net) deposit, not the gross: the router
+  // charges 10 bps on `amountIn` first and reverts InvalidAmount when
+  // swapAmountIn exceeds the net (AetherRouter.sol:307-308). `amountIn`
+  // stays the gross the router pulls; the returned split never exceeds net.
+  const netAmountIn = computeProtocolFee(input.amountIn).amountAfterFee
+  if (netAmountIn < 3n) throw new Error("V4 single-sided amount is too small to split")
   const sdkPool = createV4Pool(input.pool)
   let low = 1n
-  let high = input.amountIn - 1n
+  let high = netAmountIn - 1n
   let best: { readonly swapAmountIn: bigint; readonly quote: V4SwapQuote; readonly error: bigint } | null = null
 
   for (let iteration = 0; iteration < 12 && low <= high; iteration += 1) {
     const swapAmountIn = (low + high) / 2n
     const quote = await input.quote(swapAmountIn)
-    const remainingInput = input.amountIn - swapAmountIn
+    const remainingInput = netAmountIn - swapAmountIn
     const amount0 = input.zeroForOne ? remainingInput : quote.amountOut
     const amount1 = input.zeroForOne ? quote.amountOut : remainingInput
     const position = Position.fromAmounts({
@@ -215,7 +227,11 @@ function validateInput(input: V4SingleSidedCallInput): void {
   if (input.tickLower % input.pool.tickSpacing !== 0 || input.tickUpper % input.pool.tickSpacing !== 0) {
     throw new Error(`V4 ticks must be multiples of ${input.pool.tickSpacing}`)
   }
-  if (input.amountIn <= 0n || input.swapAmountIn <= 0n || input.swapAmountIn > input.amountIn) {
+  if (
+    input.amountIn <= 0n ||
+    input.swapAmountIn <= 0n ||
+    input.swapAmountIn > computeProtocolFee(input.amountIn).amountAfterFee
+  ) {
     throw new Error("V4 single-sided amounts are invalid")
   }
   if (input.quotedAmountOut <= 0n || input.minSwapAmountOut <= 0n || input.minSwapAmountOut > input.quotedAmountOut) {

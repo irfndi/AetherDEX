@@ -43,6 +43,47 @@ describe("v4 liquidity adapter", () => {
     expect(call.expectedAmount1).toBeGreaterThan(0n)
   })
 
+  it("rejects a swapAmountIn above the post-fee (net) deposit even when it fits the gross", () => {
+    // AetherRouter charges 10 bps on the gross and reverts InvalidAmount when
+    // swapAmountIn > net (AetherRouter.sol:307-308). gross=1e12 → net=999e9;
+    // a split of 999.5e9 fits the gross but reverts on-chain, so the builder
+    // must reject it instead of emitting revert-bound calldata.
+    expect(() =>
+      buildV4SingleSidedCall({
+        pool,
+        tickLower: -600,
+        tickUpper: 600,
+        zeroForOne: true,
+        amountIn: 1_000_000_000_000n,
+        swapAmountIn: 999_500_000_000n,
+        quotedAmountOut: 999_500_000_000n,
+        minSwapAmountOut: 999_500_000_000n,
+        slippageBps: 50,
+        deadline: 2_000_000_000n,
+      }),
+    ).toThrow("amounts are invalid")
+  })
+
+  it("sizes the position from the net-of-fee split, not the gross input", () => {
+    // zeroForOne: token0 kept for the mint is net - swap = 599e9, so the mint
+    // can never consume more token0 than that. Sizing from gross would mint
+    // ~600e9 of token0 — more than the router holds after the fee — and revert.
+    const call = buildV4SingleSidedCall({
+      pool,
+      tickLower: -600,
+      tickUpper: 600,
+      zeroForOne: true,
+      amountIn: 1_000_000_000_000n,
+      swapAmountIn: 400_000_000_000n,
+      quotedAmountOut: 390_000_000_000n,
+      minSwapAmountOut: 380_000_000_000n,
+      slippageBps: 50,
+      deadline: 2_000_000_000n,
+    })
+    expect(call.expectedAmount0).toBeLessThanOrEqual(599_000_000_000n)
+    expect(call.expectedAmount0).toBeGreaterThan(0n)
+  })
+
   it("rejects a quote that could spend more than the deposited token", () => {
     expect(() =>
       buildV4SingleSidedCall({
@@ -133,6 +174,10 @@ describe("findV4SwapAmount", () => {
 
     expect(result.swapAmountIn).toBeGreaterThanOrEqual(amountIn - 10_000n)
     expect(result.swapAmountIn).toBeLessThan(amountIn)
+    // The router reverts when swapAmountIn exceeds the post-fee deposit
+    // (net = gross - floor(gross/1000) = 999_000 here), so the search itself
+    // must be bounded by net, not by gross.
+    expect(result.swapAmountIn).toBeLessThanOrEqual(999_000n)
     expect(result.quote.amountOut).toBe(result.swapAmountIn)
   })
 

@@ -41,6 +41,12 @@ export interface SiweVerificationConfig {
   domain: string
   uri: string
   chainId: number
+  /**
+   * Optional chain allowlist (see lib/chain-config.ts). When present, the
+   * message chain must be listed; when absent, it must equal `chainId`
+   * (legacy single-chain behavior).
+   */
+  allowedChainIds?: readonly number[]
 }
 
 export interface AuthSessionToken {
@@ -90,7 +96,11 @@ export function verifyAndCreateSession(
     if (siweParsed.domain !== config.domain || siweParsed.uri !== config.uri) {
       return yield* Effect.fail(new VerificationError({ message: "SIWE domain or URI mismatch" }))
     }
-    if (siweParsed.chainId !== config.chainId) {
+    const chainAllowed =
+      config.allowedChainIds !== undefined
+        ? config.allowedChainIds.includes(siweParsed.chainId)
+        : siweParsed.chainId === config.chainId
+    if (!chainAllowed) {
       return yield* Effect.fail(new VerificationError({ message: "SIWE chain mismatch" }))
     }
     const now = Date.now()

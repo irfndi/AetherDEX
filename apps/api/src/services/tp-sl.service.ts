@@ -7,6 +7,7 @@
 
 import { Context, Effect, Layer } from "effect"
 import { SqlClient } from "effect/sql"
+import { PriceConventionError, parseRawPriceX18 } from "../lib/price-convention"
 import { resolveTwapWindowSeconds } from "./keeper-twap"
 
 // ─── Types ──────────────────────────────────────────────────────────────────
@@ -199,12 +200,26 @@ const makeTpSlService = Effect.gen(function* () {
         )
       }
 
+      // Fail closed on the trigger price (lib/price-convention.ts): the
+      // contract reverts InvalidTriggerPrice on 0 and the keeper compares
+      // spot/TWAP against this value, so a zero/malformed trigger stored
+      // here could never execute — or worse, false-trigger a take-profit.
+      // This service is the D1 writer; the route check alone is not enough
+      // for direct service callers. The canonical string form is stored.
+      let triggerPriceX18: string
+      try {
+        triggerPriceX18 = parseRawPriceX18(input.triggerPriceX18).toString()
+      } catch (err) {
+        const detail = err instanceof PriceConventionError ? err.message : String(err)
+        return yield* Effect.fail(new OrderCreateError(`triggerPriceX18 invalid: ${detail}`))
+      }
+
       const rows = (yield* sql`
         INSERT INTO tp_sl_orders
           (user_address, pool_id, order_type, zero_for_one, amount_in, min_amount_out,
            trigger_price_x18, twap_window, slippage_bps, deadline, status, created_at, chain_id, onchain_order_id)
         VALUES (${input.userAddress}, ${input.poolId}, ${input.orderType}, ${input.zeroForOne ? 1 : 0},
-                ${input.amountIn}, ${input.minAmountOut}, ${input.triggerPriceX18}, ${input.twapWindow},
+                ${input.amountIn}, ${input.minAmountOut}, ${triggerPriceX18}, ${input.twapWindow},
                 ${input.slippageBps}, ${input.deadline}, 'pending', ${now}, ${chainId}, ${input.onchainOrderId})
         RETURNING id
       `) as unknown as readonly Record<string, unknown>[]

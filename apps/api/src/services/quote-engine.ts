@@ -17,7 +17,7 @@
  */
 
 import { type Currency, CurrencyAmount, Token } from "@uniswap/sdk-core"
-import { Tick, type TickDataProvider, TickList } from "@uniswap/v3-sdk"
+import { Tick, type TickDataProvider, TickList, TickMath } from "@uniswap/v3-sdk"
 import { Pool } from "@uniswap/v4-sdk"
 
 // ─── Types ──────────────────────────────────────────────────────────────────
@@ -205,6 +205,22 @@ export async function simulateExactInputSwap(params: SimulateExactInputParams): 
   }
   if (state.liquidity <= 0n) {
     throw new QuoteEngineError("no_liquidity", "Pool has no in-range liquidity")
+  }
+  // Fail closed on invalid pool state instead of letting the SDK pool model
+  // manufacture a number from it: a zero/negative sqrtPrice or an
+  // out-of-bounds tick is not a quotable pool. There is deliberately NO
+  // fallback quote in this engine (no 1:1, no constant-product guess) —
+  // callers receive a typed QuoteEngineError and must surface it. Any
+  // legacy approximation belongs behind an explicit deployment opt-in in
+  // the caller, never as a silent substitute here (#360).
+  if (state.sqrtPriceX96 <= 0n) {
+    throw new QuoteEngineError("simulation_failed", `Invalid sqrtPriceX96 in pool state: ${state.sqrtPriceX96}`)
+  }
+  if (state.tick < TickMath.MIN_TICK || state.tick > TickMath.MAX_TICK) {
+    throw new QuoteEngineError(
+      "simulation_failed",
+      `Tick ${state.tick} is outside the V4 bounds [${TickMath.MIN_TICK}, ${TickMath.MAX_TICK}]`,
+    )
   }
 
   let pool: Pool
