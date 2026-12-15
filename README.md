@@ -2,7 +2,7 @@
 
 <!-- trigger CI to test staging secrets after GitHub env update -->
 
-A non-custodial **autonomous concentrated-liquidity platform** on Uniswap V4 — visual-range LP, single-sided zaps, one-click rebalance, and V4-native TP/SL (via the `AetherHook` oracle — *planned, gated on the Phase-0 TWAP fix*). Robinhood-Chain-first, multi-chain (Ethereum + L2s), targeting the Cloudflare stack (**pre-deployment** — the first deployment is validated on Sepolia in Phase 0).
+A non-custodial **autonomous concentrated-liquidity platform** on Uniswap V4 — visual-range LP, single-sided zaps, one-click rebalance, and V4-native TP/SL (via the `AetherHook` oracle — _planned, gated on the Phase-0 TWAP fix_). Robinhood-Chain-first, multi-chain (Ethereum + L2s), targeting the Cloudflare stack (**pre-deployment** — the first deployment is validated on Sepolia in Phase 0).
 
 ## Architecture
 
@@ -10,7 +10,7 @@ A non-custodial **autonomous concentrated-liquidity platform** on Uniswap V4 —
 - **Backend** (`apps/api/`): Cloudflare Workers + Hono + Effect TS v4 + `@effect/rpc` + D1/R2/KV/Durable Objects
 - **Contracts** (`packages/contracts/`): Solidity hooks on Uniswap V4-core + Foundry
 
-> **Architecture note — Effect v4 + `@effect/rpc` are the *target* (planned) architecture, not what is installed on this branch.** This branch is **pre-migration**: `apps/api/package.json` still pins **`effect@^3`** and has **no `@effect/rpc` dependency** yet, so the backend currently runs on Effect v3 and the client has no `@effect/rpc` resolver. The upgrade to **Effect v4** and the **end-to-end `@effect/rpc`** contract (server via `@hono/effect`, client via the TanStack-Query resolver) is delivered by **Workstream P (PR #302)**; the "Effect TS v4 + `@effect/rpc`" entries above describe where the architecture is heading, not the current dependency state. **TypeScript:** the stack line below ("TypeScript 7 (native `tsc`)") is current on this branch — it installs **`typescript@^7.0.2`**, the stable native `tsc` (`@typescript/native-preview`/`tsgo` are superseded).
+> **Architecture note — Effect v4 + `@effect/rpc` are the _target_ (planned) architecture, not what is installed on this branch.** This branch is **pre-migration**: `apps/api/package.json` still pins **`effect@^3`** and has **no `@effect/rpc` dependency** yet, so the backend currently runs on Effect v3 and the client has no `@effect/rpc` resolver. The upgrade to **Effect v4** and the **end-to-end `@effect/rpc`** contract (server via `@hono/effect`, client via the TanStack-Query resolver) is delivered by **Workstream P (PR #302)**; the "Effect TS v4 + `@effect/rpc`" entries above describe where the architecture is heading, not the current dependency state. **TypeScript:** the stack line below ("TypeScript 7 (native `tsc`)") is current on this branch — it installs **`typescript@^7.0.2`**, the stable native `tsc` (`@typescript/native-preview`/`tsgo` are superseded).
 
 ## Stack
 
