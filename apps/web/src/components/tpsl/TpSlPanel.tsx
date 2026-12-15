@@ -21,7 +21,7 @@ import {
 import { cancelTpSlOrderApi, registerTpSlOrder } from "../../lib/tp-sl-api"
 import { Button } from "../ui/Button"
 import { Card, CardBody, CardTitle } from "../ui/Card"
-import { AutoRecenterUnavailableCard } from "./AutoRecenterUnavailable"
+import { AutoRecenterPanel } from "./AutoRecenterPanel"
 import { TpSlCreateForm, type TpSlCreateResult } from "./TpSlCreateForm"
 import { TpSlOrdersList } from "./TpSlOrdersList"
 
@@ -45,12 +45,15 @@ interface TpSlPanelProps {
   readonly token0: TpSlTokenContext | null
   readonly token1: TpSlTokenContext | null
   readonly tokensPending: boolean
+  /** liquidity_positions row id (text) of the selected position, when the parent knows it. */
+  readonly selectedPositionId?: string | null
 }
 
 /**
  * Full TP/SL section for the selected position: creation form (on-chain
  * createOrder → wait → API registration), the user's order list with
- * on-chain-first cancellation, and the honest auto-recenter unavailable card.
+ * on-chain-first cancellation, and auto-recenter policy management (keeper
+ * queue-check only; the panel states that honestly).
  */
 export function TpSlPanel({
   userAddress,
@@ -62,6 +65,7 @@ export function TpSlPanel({
   token0,
   token1,
   tokensPending,
+  selectedPositionId,
 }: TpSlPanelProps) {
   const auth = useSiweAuth()
   const tpslAddress = useMemo(resolveConfiguredTpSlAddress, [])
@@ -202,7 +206,15 @@ export function TpSlPanel({
         poolTokens={token0 && token1 ? { token0, token1 } : null}
       />
 
-      <AutoRecenterUnavailableCard />
+      <AutoRecenterPanel
+        key={`${selectedPoolId}:${selectedPositionId ?? ""}`}
+        userAddress={userAddress}
+        selectedPoolId={selectedPoolId}
+        authToken={auth.token}
+        isAuthenticated={auth.isAuthenticated}
+        onSignIn={() => void auth.signIn()}
+        selectedPositionId={selectedPositionId ?? null}
+      />
     </section>
   )
 }

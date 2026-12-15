@@ -7,6 +7,18 @@
  * GET    /api/v1/tp-sl/pools/:poolId  — Get orders for a pool (public)
  * GET    /api/v1/tp-sl/users/:address — Get orders for a user (public)
  * GET    /api/v1/tp-sl/triggerable/:poolId — Get triggerable orders for a pool (public)
+ *
+ * Auto-recenter policies (position_policies, policy_type 'auto_recenter'):
+ * GET    /api/v1/tp-sl/policies          — List caller's policies (auth; ?positionId= filter)
+ * POST   /api/v1/tp-sl/policies          — Create a policy for an owned position (auth)
+ * PATCH  /api/v1/tp-sl/policies/:id      — Update drift/cooldown or toggle isActive (auth, owner)
+ * DELETE /api/v1/tp-sl/policies/:id      — Delete a policy (auth, owner)
+ *
+ * Execution honesty: an active policy is only CHECKED by the keeper cron →
+ * queue path, which queues an `auto_recenter_rebalances` row when drift and
+ * cooldown pass. Nothing submits a close/collect/re-mint transaction today
+ * (queued rows have no executor); the UI states this instead of promising
+ * autonomous rebalancing.
  */
 
 import { Effect, Layer } from "effect"
@@ -18,6 +30,16 @@ import { parseChainId, parseNonNegativeInteger } from "../lib/chain-id"
 import { compactOrders, stripZeroProtocolFee, wantsCompact } from "../lib/compact"
 import { runEffect } from "../lib/effect-bridge"
 import { ZERO_PROTOCOL_FEE_BREAKDOWN } from "../lib/protocol-fee"
+import { circuitBreaker } from "../middleware/circuit-breaker"
+import { rateLimit } from "../middleware/rate-limit"
+import {
+  AutoRecenterService,
+  AutoRecenterServiceLive,
+  PolicyConflictError,
+  PolicyNotFoundError,
+  PolicyValidationError,
+  validatePolicyBounds,
+} from "../services/auto-recenter.service"
 import { TpSlService, TpSlServiceLive } from "../services/tp-sl.service"
 
 type Bindings = {
@@ -34,6 +56,7 @@ type Bindings = {
 const tpSl = new Hono<{ Bindings: Bindings; Variables: AuthVariables }>()
 
 const tpSlLayer = (db: D1Database) => TpSlServiceLive.pipe(Layer.provide(makeDbLayer(db)))
+const autoRecenterLayer = (db: D1Database) => AutoRecenterServiceLive.pipe(Layer.provide(makeDbLayer(db)))
 const chainIdFor = (c: { env: Bindings }): number | null => parseChainId(c.env.CHAIN_ID)
 const poolIdPattern = /^0x[a-fA-F0-9]{64}$/
 const uintPattern = /^[0-9]+$/
@@ -422,6 +445,178 @@ tpSl.get("/triggerable/:poolId", async (c) => {
     return c.json({ orders, count: orders.length })
   } catch (err) {
     return c.json({ error: String(err) }, 500)
+  }
+})
+
+// ─── Auto-recenter policies ─────────────────────────────────────────────────
+// Authenticated, chain-qualified CRUD over position_policies. The chain is
+// always the server-configured CHAIN_ID (the chain the keeper cron ticks on);
+// a client-supplied chainId that disagrees is rejected, never trusted.
+
+const policyWriteGuards = [rateLimit(), circuitBreaker({ name: "auto-recenter-policy" }), requireAuth] as const
+
+function policyIdFrom(c: { req: { param: (name: string) => string | undefined } }): number | null {
+  const raw = c.req.param("id") ?? ""
+  if (!uintPattern.test(raw) || !Number.isSafeInteger(Number(raw)) || Number(raw) < 1) return null
+  return Number(raw)
+}
+
+function policyErrorResponse(c: { json: (body: unknown, status?: number) => Response }, err: unknown): Response {
+  // _tag match (like the tp-sl order handlers) plus instanceof for direct calls.
+  const tag = (err as { _tag?: string } | null)?._tag
+  const message = err instanceof Error ? err.message : (err as { message?: string } | null)?.message
+  if (tag === "PolicyValidationError" || err instanceof PolicyValidationError) {
+    return c.json({ error: message ?? "Invalid policy values" }, 400)
+  }
+  if (tag === "PolicyConflictError" || err instanceof PolicyConflictError) {
+    return c.json({ error: message ?? "Policy conflict" }, 409)
+  }
+  if (tag === "PolicyNotFoundError" || err instanceof PolicyNotFoundError) {
+    return c.json({ error: message ?? "Policy not found" }, 404)
+  }
+  console.error("Auto-recenter policy error:", err)
+  return c.json({ error: "Internal server error" }, 500)
+}
+
+async function readJsonObject(c: { req: { json: () => Promise<unknown> } }): Promise<Record<string, unknown> | null> {
+  let body: unknown
+  try {
+    body = await c.req.json()
+  } catch {
+    return null
+  }
+  if (typeof body !== "object" || body === null || Array.isArray(body)) return null
+  return body as Record<string, unknown>
+}
+
+// GET /api/v1/tp-sl/policies — caller's policies (session-scoped; no address param is trusted)
+tpSl.get("/policies", requireAuth, async (c) => {
+  const session = c.get("session")
+  if (!session) return c.json({ error: "Unauthorized" }, 401)
+
+  const positionId = c.req.query("positionId")
+  if (positionId !== undefined && (!/^[1-9]\d*$/.test(positionId) || !Number.isSafeInteger(Number(positionId)))) {
+    return c.json({ error: "positionId must be a positive integer string" }, 400)
+  }
+
+  const chainId = chainIdFor(c)
+  if (chainId === null) return c.json({ error: "Invalid chain configuration" }, 500)
+
+  try {
+    const program = Effect.gen(function* () {
+      const autoRecenter = yield* AutoRecenterService
+      return yield* autoRecenter.listPoliciesByUser(session.userAddress, chainId, positionId)
+    })
+    const policies = await runEffect(program.pipe(Effect.provide(autoRecenterLayer(c.env.DB))))
+    return c.json({ policies, count: policies.length })
+  } catch (err) {
+    return policyErrorResponse(c, err)
+  }
+})
+
+// POST /api/v1/tp-sl/policies — create a policy for an owned, active position
+tpSl.post("/policies", ...policyWriteGuards, async (c) => {
+  const session = c.get("session")
+  if (!session) return c.json({ error: "Unauthorized" }, 401)
+
+  const chainId = chainIdFor(c)
+  if (chainId === null) return c.json({ error: "Invalid chain configuration" }, 500)
+
+  const body = await readJsonObject(c)
+  if (!body) return c.json({ error: "Invalid JSON body" }, 400)
+
+  const { positionId, poolId, minDriftBps, cooldownSeconds } = body
+  if (typeof positionId !== "string" || !/^[1-9]\d*$/.test(positionId) || !Number.isSafeInteger(Number(positionId))) {
+    return c.json({ error: "positionId must be a positive integer string" }, 400)
+  }
+  if (typeof poolId !== "string" || !poolIdPattern.test(poolId)) {
+    return c.json({ error: "Invalid poolId (must be 0x + 64 hex chars)" }, 400)
+  }
+  if (body.chainId !== undefined && body.chainId !== chainId) {
+    return c.json({ error: "chainId does not match the server chain" }, 400)
+  }
+  const boundsError = validatePolicyBounds({ minDriftBps, cooldownSeconds })
+  if (boundsError) return c.json({ error: boundsError }, 400)
+
+  try {
+    const program = Effect.gen(function* () {
+      const autoRecenter = yield* AutoRecenterService
+      return yield* autoRecenter.createPolicy({
+        userAddress: session.userAddress,
+        positionId,
+        poolId: poolId.toLowerCase(),
+        ...(typeof minDriftBps === "number" ? { minDriftBps } : {}),
+        ...(typeof cooldownSeconds === "number" ? { cooldownSeconds } : {}),
+        chainId,
+      })
+    })
+    const policy = await runEffect(program.pipe(Effect.provide(autoRecenterLayer(c.env.DB))))
+    return c.json({ policy }, 201)
+  } catch (err) {
+    return policyErrorResponse(c, err)
+  }
+})
+
+// PATCH /api/v1/tp-sl/policies/:id — update drift/cooldown and/or toggle isActive (owner only)
+tpSl.patch("/policies/:id", ...policyWriteGuards, async (c) => {
+  const session = c.get("session")
+  if (!session) return c.json({ error: "Unauthorized" }, 401)
+
+  const policyId = policyIdFrom(c)
+  if (policyId === null) return c.json({ error: "Invalid policy id" }, 400)
+
+  const chainId = chainIdFor(c)
+  if (chainId === null) return c.json({ error: "Invalid chain configuration" }, 500)
+
+  const body = await readJsonObject(c)
+  if (!body) return c.json({ error: "Invalid JSON body" }, 400)
+
+  const { minDriftBps, cooldownSeconds, isActive } = body
+  if (minDriftBps === undefined && cooldownSeconds === undefined && isActive === undefined) {
+    return c.json({ error: "Provide at least one of minDriftBps, cooldownSeconds, isActive" }, 400)
+  }
+  const boundsError = validatePolicyBounds({ minDriftBps, cooldownSeconds })
+  if (boundsError) return c.json({ error: boundsError }, 400)
+  if (isActive !== undefined && typeof isActive !== "boolean") {
+    return c.json({ error: "isActive must be a boolean" }, 400)
+  }
+
+  try {
+    const program = Effect.gen(function* () {
+      const autoRecenter = yield* AutoRecenterService
+      return yield* autoRecenter.updatePolicy(policyId, session.userAddress, chainId, {
+        ...(typeof minDriftBps === "number" ? { minDriftBps } : {}),
+        ...(typeof cooldownSeconds === "number" ? { cooldownSeconds } : {}),
+        ...(typeof isActive === "boolean" ? { isActive } : {}),
+      })
+    })
+    const policy = await runEffect(program.pipe(Effect.provide(autoRecenterLayer(c.env.DB))))
+    return c.json({ policy })
+  } catch (err) {
+    return policyErrorResponse(c, err)
+  }
+})
+
+// DELETE /api/v1/tp-sl/policies/:id — delete a policy (owner only)
+tpSl.delete("/policies/:id", ...policyWriteGuards, async (c) => {
+  const session = c.get("session")
+  if (!session) return c.json({ error: "Unauthorized" }, 401)
+
+  const policyId = policyIdFrom(c)
+  if (policyId === null) return c.json({ error: "Invalid policy id" }, 400)
+
+  const chainId = chainIdFor(c)
+  if (chainId === null) return c.json({ error: "Invalid chain configuration" }, 500)
+
+  try {
+    const program = Effect.gen(function* () {
+      const autoRecenter = yield* AutoRecenterService
+      return yield* autoRecenter.deletePolicy(policyId, session.userAddress, chainId)
+    })
+    await runEffect(program.pipe(Effect.provide(autoRecenterLayer(c.env.DB))))
+    return c.json({ ok: true })
+  } catch (err) {
+    return policyErrorResponse(c, err)
   }
 })
 
