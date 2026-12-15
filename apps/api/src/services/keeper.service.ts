@@ -13,6 +13,13 @@
 
 import { Context, Effect, Layer } from "effect"
 import { SqlClient } from "effect/sql"
+import {
+  isTpSlTriggerBreached,
+  PriceConventionError,
+  parseRawPriceX18,
+  type TpSlOrderType,
+  usdPricesToRawPriceX18,
+} from "../lib/price-convention"
 import { resolveTwapWindowSeconds } from "./keeper-twap"
 
 // ─── Types ──────────────────────────────────────────────────────────────────
@@ -45,6 +52,44 @@ export interface PolicyEvaluation {
   readonly policy: string
   readonly reason: string
   readonly confidence: number // 0-1
+}
+
+/**
+ * Evaluate a TP/SL dual trigger from USD-denominated spot prices — the
+ * canonical keeper seam for any spot source that only has USD prices
+ * (CoinGecko/DexScreener via PriceService). The USD legs are converted to
+ * the contracts' raw `priceX18` convention (lib/price-convention.ts:
+ * raw token1-per-token0 ratio × 1e18, decimal-shifted by
+ * 10^(dec1-dec0)) before comparison; comparing the raw USD ratio directly
+ * against `triggerPriceX18` is off by 10^(dec0-dec1) — 10^12 on an 18/6
+ * pair (#360). TWAP and trigger must already be raw priceX18 (e.g. from
+ * AetherHook `getCurrentTwap`). Throws `PriceConventionError` on any
+ * non-positive/unrepresentable input: callers must skip evaluation and
+ * leave the order pending, never treat the throw as a verdict.
+ */
+export function evaluateTpSlTriggerFromUsdPrices(input: {
+  readonly orderType: TpSlOrderType
+  readonly zeroForOne: boolean
+  readonly token0Decimals: number
+  readonly token1Decimals: number
+  readonly spotPrice0Usd: number | string
+  readonly spotPrice1Usd: number | string
+  readonly twapPriceX18: bigint
+  readonly triggerPriceX18: bigint
+}): boolean {
+  const spotPriceX18 = usdPricesToRawPriceX18({
+    price0Usd: input.spotPrice0Usd,
+    price1Usd: input.spotPrice1Usd,
+    token0Decimals: input.token0Decimals,
+    token1Decimals: input.token1Decimals,
+  })
+  return isTpSlTriggerBreached({
+    orderType: input.orderType,
+    zeroForOne: input.zeroForOne,
+    spotPriceX18,
+    twapPriceX18: input.twapPriceX18,
+    triggerPriceX18: input.triggerPriceX18,
+  })
 }
 
 // ─── Errors ─────────────────────────────────────────────────────────────────
@@ -254,8 +299,10 @@ const makeKeeperService = Effect.gen(function* () {
   const tick = (chainId: number): Effect.Effect<KeeperTickResult, KeeperError, never> => {
     return Effect.gen(function* () {
       let ordersChecked = 0
-      // Counts evaluations that threw; 0 until trigger evaluation lands.
-      const ordersFailed = 0
+      // Counts orders whose stored data cannot be evaluated at all
+      // (e.g. a corrupt/zero triggerPriceX18) — surfaced in errors[] so a
+      // poisoned row is never mistaken for a successfully checked order.
+      let ordersFailed = 0
       let positionsChecked = 0
       const errors: string[] = []
       const startTime = Date.now()
@@ -275,6 +322,19 @@ const makeKeeperService = Effect.gen(function* () {
           poolId: row.pool_id as string,
           triggerPriceX18: row.trigger_price_x18 as string,
           twapWindow: row.twap_window as number,
+        }
+
+        // Fail closed on a corrupt trigger before counting the order as
+        // checked: parseRawPriceX18 rejects 0 (contract InvalidTriggerPrice)
+        // and non-numeric/negative/out-of-uint256 values. Such a row can
+        // never evaluate; surface it as failed instead of a clean skip.
+        try {
+          parseRawPriceX18(String(row.trigger_price_x18))
+        } catch (err) {
+          ordersFailed++
+          const detail = err instanceof PriceConventionError ? err.message : String(err)
+          errors.push(`Order ${order.id}: invalid triggerPriceX18 — ${detail}`)
+          continue
         }
 
         // ponytail: this D1 tick still does not evaluate triggers — real

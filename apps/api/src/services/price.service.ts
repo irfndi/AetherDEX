@@ -51,8 +51,27 @@ const D1_FRESHNESS_MS = 5 * 60 * 1000 // 5 minutes
 
 // --- CoinGecko fetch ---
 
-const COINGECKO_PLATFORMS: Readonly<Record<number, string>> = { 1: "ethereum" }
-const DEXSCREENER_CHAINS: Readonly<Record<number, string>> = { 1: "ethereum", 11155111: "sepolia" }
+// 4663 = Robinhood Chain (beachhead): CoinGecko asset platform "robinhood"
+// and DexScreener chainId "robinhood" (docs/research/feature-integrity.md
+// §7/§11, verified against both APIs 2026-12-14). Without these entries
+// every external price lookup on the beachhead chain failed closed to
+// "no price" and the keeper's poolSpot was never written.
+const COINGECKO_PLATFORMS: Readonly<Record<number, string>> = { 1: "ethereum", 4663: "robinhood" }
+const DEXSCREENER_CHAINS: Readonly<Record<number, string>> = {
+  1: "ethereum",
+  11155111: "sepolia",
+  4663: "robinhood",
+}
+
+/**
+ * A USD price is usable only when finite and strictly positive. Cached
+ * values are untrusted input here: a poisoned 0/negative/NaN cache entry
+ * must be treated as a miss (then fail closed upstream), never returned
+ * as a price for downstream spot/trigger math.
+ */
+function isUsableUsdPrice(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0
+}
 
 function fetchFromCoinGecko(tokenAddress: string, chainId: number): Effect.Effect<PriceData, PriceFetchError> {
   return Effect.tryPromise({
@@ -70,7 +89,7 @@ function fetchFromCoinGecko(tokenAddress: string, chainId: number): Effect.Effec
       const data = (await res.json()) as Record<string, { usd?: number }>
       const entry = data[tokenAddress.toLowerCase()]
       const price = entry?.usd
-      if (price === undefined || price === null || price <= 0) {
+      if (!isUsableUsdPrice(price)) {
         throw new Error(`CoinGecko returned no price for ${tokenAddress}`)
       }
       return {
@@ -108,7 +127,7 @@ function fetchFromDexScreener(tokenAddress: string, chainId: number): Effect.Eff
         throw new Error(`DexScreener has no pair for ${tokenAddress} on chain ${chainId}`)
       }
       const price = Number.parseFloat(pairs[0]?.priceUsd ?? "0")
-      if (!price || price <= 0) {
+      if (!isUsableUsdPrice(price)) {
         throw new Error(`DexScreener returned invalid price for ${tokenAddress}`)
       }
       return {
@@ -138,7 +157,7 @@ function readD1Price(
         .prepare("SELECT price_usd, updated_at FROM price_cache WHERE token_address = ? AND chain_id = ?")
         .bind(tokenAddress, chainId)
         .first<{ price_usd: number; updated_at: number }>()
-      if (!row) return Option.none<PriceData>()
+      if (!row || !isUsableUsdPrice(row.price_usd)) return Option.none<PriceData>()
       const rowUpdatedAtMs = row.updated_at > 1e12 ? row.updated_at : row.updated_at * 1000
       const age = Date.now() - rowUpdatedAtMs
       if (age > D1_FRESHNESS_MS) return Option.none<PriceData>()
@@ -177,6 +196,7 @@ function readD1PricesBatch(
       for (const row of res.results) {
         const rowUpdatedAtMs = row.updated_at > 1e12 ? row.updated_at : row.updated_at * 1000
         if (now - rowUpdatedAtMs > D1_FRESHNESS_MS) continue
+        if (!isUsableUsdPrice(row.price_usd)) continue
         out.set(row.token_address, {
           tokenAddress: row.token_address,
           priceUsd: row.price_usd,
@@ -216,6 +236,7 @@ function readKvPrice(kv: KVNamespace, tokenAddress: string): Effect.Effect<Optio
       const raw = await kv.get(`price:${tokenAddress}`)
       if (!raw) return Option.none<PriceData>()
       const entry = JSON.parse(raw) as { priceUsd: number; updatedAt: number }
+      if (!isUsableUsdPrice(entry.priceUsd)) return Option.none<PriceData>()
       return Option.some({
         tokenAddress,
         priceUsd: entry.priceUsd,
@@ -280,7 +301,7 @@ function fetchBatchFromCoinGecko(
       const out = new Map<string, number>()
       for (const [addr, entry] of Object.entries(data)) {
         const price = entry?.usd
-        if (price !== undefined && price !== null && price > 0) out.set(addr.toLowerCase(), price)
+        if (isUsableUsdPrice(price)) out.set(addr.toLowerCase(), price)
       }
       return out
     },

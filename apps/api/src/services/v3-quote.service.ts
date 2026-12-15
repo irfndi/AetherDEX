@@ -115,7 +115,9 @@ const makeV3QuoteService = (deps: V3QuoteServiceDeps): V3QuoteService => {
   return {
     quote: (params) =>
       Effect.gen(function* () {
-        yield* verifyChain
+        // Local validation first: a locally-invalid request must fail with
+        // its typed reason without spending an RPC round trip on the chain
+        // probe, and a same-token pair must never reach the quoter.
         if (params.amountIn <= 0n) {
           return yield* Effect.fail(new V3QuoteError("invalid_amount", "amountIn must be positive"))
         }
@@ -127,6 +129,10 @@ const makeV3QuoteService = (deps: V3QuoteServiceDeps): V3QuoteService => {
         } catch {
           return yield* Effect.fail(new V3QuoteError("rpc_error", "Invalid token address"))
         }
+        if (tokenIn === tokenOut) {
+          return yield* Effect.fail(new V3QuoteError("invalid_amount", "tokenIn and tokenOut must differ"))
+        }
+        yield* verifyChain
         // Factory getPool and the quoter simulation are independent RPC calls —
         // run them concurrently (one RTT of latency instead of two). Error
         // precedence is unchanged: factory failure, then no_pool, then quoter.
