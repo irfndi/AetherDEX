@@ -181,4 +181,84 @@ describe("SwapPage product-smoke blockers", () => {
       expect((submit as HTMLButtonElement).disabled).toBe(true)
     })
   })
+
+  async function pickPair(user: ReturnType<typeof userEvent.setup>) {
+    await user.click(screen.getAllByText("Select token")[0] as HTMLElement)
+    await waitFor(() => expect(screen.getByText("WETH")).toBeDefined())
+    await user.click(screen.getByText("WETH"))
+    await user.click(screen.getByText("Select token"))
+    await waitFor(() => expect(screen.getByText("USDC")).toBeDefined())
+    await user.click(screen.getByText("USDC"))
+  }
+
+  function quoteBody(overrides: Record<string, unknown>) {
+    return {
+      poolId: "0x0000000000000000000000000000000000000000000000000000000000000001",
+      tokenIn: WETH.address,
+      tokenOut: USDC.address,
+      amountIn: "500000000000000000",
+      amountOut: "1500000000",
+      minAmountOut: "1490000000",
+      priceImpact: 0.001,
+      fee: 3000,
+      gasEstimate: "150000",
+      expiresAt: Date.now() + 180_000,
+      ...overrides,
+    }
+  }
+
+  it("MAX fills the exact fetched balance and clears the insufficient-balance guard", async () => {
+    const user = userEvent.setup()
+    state.account = { isConnected: true, address: "0x1234567890123456789012345678901234567890" }
+    state.auth.isAuthenticated = true
+    state.auth.token = "tok-123"
+    vi.stubGlobal("fetch", mockFetchWithQuote(404, { error: "No pool found", reason: "no_pool" }))
+    render(<SwapPage />)
+
+    await pickPair(user)
+    await user.click(screen.getByRole("button", { name: "Use full WETH balance" }))
+
+    await waitFor(() => {
+      expect((screen.getByLabelText("You pay") as HTMLInputElement).value).toBe("1")
+    })
+    expect(screen.queryByText(/Insufficient WETH balance/)).toBeNull()
+  })
+
+  it("shows a live quote expiry countdown on a valid quote", async () => {
+    const user = userEvent.setup()
+    state.account = { isConnected: true, address: "0x1234567890123456789012345678901234567890" }
+    state.auth.isAuthenticated = true
+    state.auth.token = "tok-123"
+    vi.stubGlobal("fetch", mockFetchWithQuote(200, quoteBody({ expiresAt: Date.now() + 45_000 })))
+    render(<SwapPage />)
+
+    await pickPair(user)
+    await user.type(screen.getByLabelText("You pay"), "0.5")
+
+    await waitFor(() => expect(screen.getByText("Quote expires in")).toBeDefined())
+    expect(screen.getByText(/0:4\d/)).toBeDefined()
+  })
+
+  it("gates a high-price-impact quote behind an explicit acknowledgement", async () => {
+    const user = userEvent.setup()
+    state.account = { isConnected: true, address: "0x1234567890123456789012345678901234567890" }
+    state.auth.isAuthenticated = true
+    state.auth.token = "tok-123"
+    vi.stubGlobal("fetch", mockFetchWithQuote(200, quoteBody({ priceImpact: 0.12 })))
+    render(<SwapPage />)
+
+    await pickPair(user)
+    await user.type(screen.getByLabelText("You pay"), "0.5")
+
+    await waitFor(() => {
+      expect(screen.getByText(/High price impact: this swap may execute/)).toBeDefined()
+    })
+    const submit = screen.getByRole("button", { name: /Swap WETH/ })
+    expect((submit as HTMLButtonElement).disabled).toBe(true)
+
+    await user.click(screen.getByRole("checkbox"))
+    await waitFor(() => {
+      expect((screen.getByRole("button", { name: /Swap WETH/ }) as HTMLButtonElement).disabled).toBe(false)
+    })
+  })
 })
