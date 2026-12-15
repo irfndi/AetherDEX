@@ -22,23 +22,50 @@ async function expectNoHorizontalOverflow(page: Page): Promise<void> {
 }
 
 test.describe("app load", () => {
-  test("/ redirects to /swap and mounts clean: no page errors, no console errors, no failed API requests", async ({
+  test("/ shows the landing page, its swap destination works, and it mounts clean: no page errors, no console errors, no failed API requests", async ({
     page,
   }) => {
     const errors = trackPageErrors(page)
     const api = await installMockApi(page)
 
     await page.goto("/")
-    await expect(page).toHaveURL(/\/swap$/)
-    await expect(page.getByRole("heading", { name: "Swap" })).toBeVisible()
-    await expect(page.locator("main").getByRole("button", { name: "Connect Wallet" })).toBeVisible()
+    await expect(page).toHaveURL(/\/$/)
+    await expect(page.getByRole("heading", { name: /Provide liquidity within a price range/ })).toBeVisible()
+    await expect(page.locator("main").getByRole("button", { name: "Connect wallet" })).toBeVisible()
     for (const link of ["Swap", "Pools", "Positions", "Portfolio", "Playground"]) {
       await expect(page.getByRole("link", { name: link, exact: true })).toBeVisible()
     }
 
+    await page
+      .locator("main")
+      .getByRole("link", { name: /Swap tokens/ })
+      .first()
+      .click()
+    await expect(page).toHaveURL(/\/swap$/)
+    await expect(page.getByRole("heading", { name: "Swap" })).toBeVisible()
+
     expect(errors.pageErrors).toEqual([])
     expect(errors.consoleErrors).toEqual([])
     expect(api.requests.map((r) => r.status).filter((s) => s >= 400)).toEqual([])
+  })
+
+  test("mobile menu opens from its labelled button, marks the current page, and closes on navigation", async ({
+    page,
+  }) => {
+    await installMockApi(page)
+    await page.setViewportSize({ width: 375, height: 667 })
+    await page.goto("/")
+
+    const menuButton = page.getByRole("button", { name: /Menu/ })
+    await expect(menuButton).toBeVisible()
+    await menuButton.click()
+    await expect(menuButton).toHaveAttribute("aria-expanded", "true")
+
+    const poolsLink = page.getByRole("link", { name: "Pools", exact: true })
+    await expect(poolsLink).toBeVisible()
+    await poolsLink.click()
+    await expect(page).toHaveURL(/\/pools/)
+    await expect(menuButton).toHaveAttribute("aria-expanded", "false")
   })
 })
 

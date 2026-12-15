@@ -81,6 +81,14 @@ describe("Input", () => {
     expect(document.getElementById(errorId ?? "")?.textContent).toBe("Required")
   })
 
+  it("wires hint text through aria-describedby alongside the label", () => {
+    render(<Input label="Pool fee" hint="3000 means 0.30%." placeholder="field" />)
+    const input = screen.getByLabelText("Pool fee")
+    const hintId = input.getAttribute("aria-describedby")
+    expect(hintId).toBeDefined()
+    expect(document.getElementById(hintId ?? "")?.textContent).toBe("3000 means 0.30%.")
+  })
+
   it("forwards native input props", () => {
     const onChange = vi.fn()
     render(<Input type="number" placeholder="field" onChange={onChange} />)

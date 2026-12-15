@@ -1,6 +1,6 @@
 @import "tailwindcss";
 /* BR: only the two themes this app uses (defined below); DaisyUI defaults
-   also emit built-in light/dark theme variables. See docs/br-web.md. */
+   also emit built-in light/daisy theme variables. See docs/br-web.md. */
 @plugin "daisyui" {
   themes:
     aetherdex --default --prefersdark,
@@ -16,12 +16,13 @@
 
 /*
   ── AetherDEX themes ─────────────────────────────────────────────
-  Direction: "midnight ascent" — a precision instrument for range
-  trading, grounded in the product's own vernacular (LP ranges are
-  "mountains", the name evokes the upper atmosphere). Palette is a
-  deep indigo-violet base with an electric violet primary (the range
-  line) and a single warm coral signal accent (sunrise on the peaks).
-  No aurora gradients, no grain, no glow-pulse.
+  Direction: "midnight ascent", kept from the original brand. LPs work
+  in price "ranges" that look like mountains, so the UI is a quiet
+  night instrument: deep indigo surfaces, one violet primary (the
+  range line), and one warm coral reserved for the single signal on a
+  screen (in-range, active peak). Chrome stays solid and matte so the
+  numbers carry the color. No aurora gradients, no grain, no glow.
+  Dials: ENERGY 1 / RHYTHM 2 / MOTION 1 (hover and state changes only).
 */
 
 @plugin "daisyui/theme" {
@@ -36,12 +37,13 @@
   --color-base-300: oklch(24% 0.04 288);
   --color-base-content: oklch(93% 0.012 288);
 
-  /* Brand */
+  /* Brand: violet marks the primary action and the active range line. */
   --color-primary: oklch(62% 0.22 285);
   --color-primary-content: oklch(98% 0.01 288);
   --color-secondary: oklch(48% 0.06 288);
   --color-secondary-content: oklch(95% 0.01 288);
-  --color-accent: oklch(72% 0.19 32); /* warm coral — the one warm accent */
+  /* Coral is the one warm accent, spent on at most one element per screen. */
+  --color-accent: oklch(72% 0.19 32);
   --color-accent-content: oklch(30% 0.05 32);
   --color-neutral: oklch(22% 0.03 288);
   --color-neutral-content: oklch(93% 0.012 288);
@@ -56,7 +58,7 @@
   --color-error: oklch(65% 0.2 25);
   --color-error-content: oklch(30% 0.05 25);
 
-  /* Geometry tokens */
+  /* Geometry: fields tighter than boxes, never one pill radius for all. */
   --radius-selector: 0.5rem;
   --radius-field: 0.375rem;
   --radius-box: 0.75rem;
@@ -79,12 +81,12 @@
   --color-base-300: oklch(91% 0.016 288);
   --color-base-content: oklch(28% 0.03 288);
 
-  /* Brand */
+  /* Brand — darker violet so primary text and fills keep AA contrast. */
   --color-primary: oklch(52% 0.2 285);
   --color-primary-content: oklch(98% 0.01 288);
   --color-secondary: oklch(70% 0.04 288);
   --color-secondary-content: oklch(30% 0.03 288);
-  --color-accent: oklch(60% 0.18 32); /* warm coral — the one warm accent */
+  --color-accent: oklch(60% 0.18 32);
   --color-accent-content: oklch(98% 0.01 32);
   --color-neutral: oklch(45% 0.03 288);
   --color-neutral-content: oklch(98% 0.01 288);
@@ -114,12 +116,19 @@
     color-scheme: dark;
   }
 
-  body {
-    min-height: 100vh;
-    -webkit-font-smoothing: antialiased;
-    -moz-osx-font-smoothing: grayscale;
+  html {
+    scroll-behavior: smooth;
   }
 
+  body {
+    min-height: 100dvh;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+
+  /* Display type is only for the wordmark and page titles. Hierarchy
+     comes from size and tone, so weights stay at 500 or below. */
   h1,
   h2,
   h3,
@@ -128,39 +137,78 @@
     font-weight: 500;
   }
 
+  /* One visible focus indicator for every interactive element, in both
+     themes. Never remove an outline without replacing it here. */
   :focus-visible {
     outline: 2px solid var(--color-primary);
     outline-offset: 2px;
+  }
+
+  /* Affordances: controls look clickable, disabled controls say so. */
+  a[href],
+  button:not(:disabled),
+  summary,
+  select:not(:disabled),
+  label[for],
+  [role="button"] {
+    cursor: pointer;
+  }
+
+  button:disabled,
+  select:disabled,
+  input:disabled {
+    cursor: not-allowed;
   }
 
   ::selection {
     background-color: color-mix(in srgb, var(--color-primary) 28%, transparent);
     color: var(--color-base-content);
   }
+
+  /* Non-essential motion stops for reduced-motion users (MOTION 1).
+     !important is deliberate here: this override must beat component
+     and utility transition/animation declarations. */
+  @media (prefers-reduced-motion: reduce) {
+    html {
+      scroll-behavior: auto;
+    }
+
+    *,
+    *::before,
+    *::after {
+      /* biome-ignore lint/complexity/noImportantStyles: reduced-motion override must win over component animations */
+      animation-duration: 0.01ms !important;
+      /* biome-ignore lint/complexity/noImportantStyles: reduced-motion override must win over component animations */
+      animation-iteration-count: 1 !important;
+      /* biome-ignore lint/complexity/noImportantStyles: reduced-motion override must win over component animations */
+      transition-duration: 0.01ms !important;
+    }
+  }
 }
 
 @layer components {
-  /* Signature: topographic contour lines — a crisp hairline elevation-ring
-     motif derived from the product's "mountain range" vocabulary. Used only
-     as a low-opacity watermark, never as a glow. */
+  /* Signature: topographic contour lines, the elevation-ring motif from
+     the product's range vocabulary. A low-opacity watermark on the home
+     hero only, never a glow and never on app chrome. */
   .contour {
     background-image: url("data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='900' height='900' viewBox='0 0 900 900' fill='none'%3E%3Cg stroke='%237c6cff' stroke-width='1' fill='none'%3E%3Cpath d='M560 120c-30 60-70 96-150 96-70 0-120-40-150-96'/%3E%3Cpath d='M520 200c-40 70-90 110-190 110-86 0-150-44-188-120'/%3E%3Cpath d='M470 300c-50 90-120 140-230 140-20 0-38-2-56-6'/%3E%3Cpath d='M400 420c-60 110-140 170-250 170-26 0-52-4-76-12'/%3E%3Cpath d='M320 560c-70 120-160 180-280 180-30 0-60-4-88-12'/%3E%3C/g%3E%3C/svg%3E");
     background-repeat: no-repeat;
     background-size: 420px 420px;
     background-position: right top;
-    opacity: 0.5;
+    opacity: 0.35;
   }
 
   [data-theme="light"] .contour {
-    background-image: url("data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='900' height='900' viewBox='0 0 900 900' fill='none'%3E%3Cg stroke='%237c6cff' stroke-width='1' fill='none'%3E%3Cpath d='M560 120c-30 60-70 96-150 96-70 0-120-40-150-96'/%3E%3Cpath d='M520 200c-40 70-90 110-190 110-86 0-150-44-188-120'/%3E%3Cpath d='M470 300c-50 90-120 140-230 140-20 0-38-2-56-6'/%3E%3Cpath d='M400 420c-60 110-140 170-250 170-26 0-52-4-76-12'/%3E%3Cpath d='M320 560c-70 120-160 180-280 180-30 0-60-4-88-12'/%3E%3C/g%3E%3C/svg%3E");
+    opacity: 0.22;
   }
 
-  /* Hairline rule — the "grid line" of the instrument */
+  /* Hairline rule — the grid line of the instrument. Depth comes from
+     surface steps and hairlines, not shadows. */
   .hairline {
     border-color: color-mix(in srgb, var(--color-base-content) 12%, transparent);
   }
 
-  /* Signal accent text — the single warm emphasis */
+  /* Signal accent text — the single warm emphasis, used sparingly. */
   .text-signal {
     color: var(--color-accent);
   }
@@ -176,12 +224,6 @@
     }
     to {
       opacity: 1;
-    }
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .animate-fade-in {
-      animation: none;
     }
   }
 }

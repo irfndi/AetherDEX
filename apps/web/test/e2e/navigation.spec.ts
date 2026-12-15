@@ -1,8 +1,15 @@
 import { expect, test } from "./fixtures"
 
 test.describe("Navigation", () => {
-  test("home redirects to swap", async ({ page }) => {
+  test("home shows the landing page and its destinations lead to swap", async ({ page }) => {
     await page.goto("/")
+    await expect(page).toHaveURL(/\/$/)
+    await expect(page.getByRole("heading", { name: /Provide liquidity within a price range/ })).toBeVisible()
+
+    await page
+      .getByRole("link", { name: /Swap tokens/ })
+      .first()
+      .click()
     await expect(page).toHaveURL(/\/swap$/)
   })
 

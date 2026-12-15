@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { render, screen } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 import type { ReactNode } from "react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { PoolStats } from "../../src/components/PoolStats"
@@ -74,6 +75,21 @@ describe("PoolStats", () => {
     renderWithQuery(<PoolStats tokenAddress="0xabc/def?x=1" />)
     expect(await screen.findByText("No pool data available for this token.")).toBeDefined()
     expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it("shows a retryable error state when the request fails", async () => {
+    const user = userEvent.setup()
+    const fetchMock = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("network down"))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ pairs: null }), { status: 200 }))
+    vi.stubGlobal("fetch", fetchMock)
+    renderWithQuery(<PoolStats tokenAddress={VALID_ADDRESS} />)
+
+    expect(await screen.findByText("Pool stats could not be loaded.")).toBeDefined()
+    await user.click(screen.getByRole("button", { name: "Retry" }))
+    expect(await screen.findByText("No pool data available for this token.")).toBeDefined()
+    expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
   it("passes react-query's abort signal to fetch", async () => {
