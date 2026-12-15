@@ -102,4 +102,82 @@ theorem protocolFee_le_ideal_cross (gross : Nat) :
   rw [heq]
   exact h
 
+/- Aggregate (multi-charge) conservation. One deposit can charge more
+   than once: a double-sided router deposit charges each pulled token
+   separately (AetherRouter.sol:253-254 `_chargeEntryFee(token0,
+   amount0Max)` and `_chargeEntryFee(token1, amount1Max)`), a
+   single-sided deposit charges its one gross (:307). The treasury
+   receives the SUM of the per-charge fees (each `_chargeEntryFee`
+   transfers its fee directly, :598), so the conservation statement
+   that matters for the treasury balance is over the whole list of
+   charge events, not per event. The intended v3 zap would be a
+   one-element list through this same `protocolFee`; as written today
+   `AetherV3ZapExecutor.zap` (AetherV3ZapExecutor.sol:88-150) charges
+   nothing, so the v3 element is absent in practice -- that gap is
+   modelled in formal/tla/EntryFeeConservation.tla, not hidden here. -/
+
+/-- Total fee over a list of per-charge gross amounts: what the
+    treasury receives across those charges. -/
+def totalProtocolFee : List Nat → Nat
+  | [] => 0
+  | g :: gs => protocolFee g + totalProtocolFee gs
+
+/-- Total net over a list of per-charge gross amounts. -/
+def totalAmountAfterFee : List Nat → Nat
+  | [] => 0
+  | g :: gs => amountAfterFee g + totalAmountAfterFee gs
+
+/-- Aggregate conservation: total fee + total net = total gross
+    exactly. No dust is created or lost across any number of charges. -/
+theorem totalProtocolFee_add_totalAmountAfterFee (gs : List Nat) :
+    totalProtocolFee gs + totalAmountAfterFee gs = gs.sum := by
+  induction gs with
+  | nil => rfl
+  | cons g gs ih =>
+      have h := protocolFee_add_amountAfterFee g
+      show (protocolFee g + totalProtocolFee gs) +
+            (amountAfterFee g + totalAmountAfterFee gs) = (g :: gs).sum
+      rw [List.sum_cons]
+      omega
+
+/-- Aggregate fee never exceeds aggregate gross. -/
+theorem totalProtocolFee_le_sum (gs : List Nat) :
+    totalProtocolFee gs ≤ gs.sum := by
+  have h := totalProtocolFee_add_totalAmountAfterFee gs
+  omega
+
+/-- If every charge is sub-bps (`gross < 1000`), the total fee is 0:
+    a deposit split into small charges cannot manufacture a fee. -/
+theorem totalProtocolFee_eq_zero_of_all_lt {gs : List Nat}
+    (h : ∀ g ∈ gs, g < 1000) : totalProtocolFee gs = 0 := by
+  induction gs with
+  | nil => rfl
+  | cons g gs ih =>
+      have hg : g < 1000 := h g (by simp)
+      have hgs : ∀ x ∈ gs, x < 1000 := fun x hx => h x (by simp [hx])
+      show protocolFee g + totalProtocolFee gs = 0
+      rw [ih hgs, (protocolFee_eq_zero_iff g).mpr hg, Nat.add_zero]
+
+/-- Double-sided deposit (AetherRouter.sol:253-254): the two token
+    charges conserve jointly. -/
+theorem doubleSided_conservation (g0 g1 : Nat) :
+    (protocolFee g0 + protocolFee g1) +
+      (amountAfterFee g0 + amountAfterFee g1) = g0 + g1 := by
+  have h0 := protocolFee_add_amountAfterFee g0
+  have h1 := protocolFee_add_amountAfterFee g1
+  omega
+
+/-- Double-sided total fee ≤ total gross. -/
+theorem doubleSided_fee_le (g0 g1 : Nat) :
+    protocolFee g0 + protocolFee g1 ≤ g0 + g1 := by
+  have h := doubleSided_conservation g0 g1
+  omega
+
+/-- Double-sided deposits with both grosses < 1000 pay no fee at all. -/
+theorem doubleSided_no_fee_below_1000 {g0 g1 : Nat}
+    (h0 : g0 < 1000) (h1 : g1 < 1000) :
+    protocolFee g0 + protocolFee g1 = 0 := by
+  rw [(protocolFee_eq_zero_iff g0).mpr h0, (protocolFee_eq_zero_iff g1).mpr h1,
+    Nat.add_zero]
+
 end AetherFormal
