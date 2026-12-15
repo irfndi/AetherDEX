@@ -14,7 +14,8 @@ import { Hono } from "hono"
 import { createPublicClient, decodeEventLog, getAddress, http, isAddress } from "viem"
 import { type AuthVariables, requireAuth } from "../auth/middleware"
 import { makeDbLayer } from "../db/client"
-import { parseChainId } from "../lib/chain-id"
+import { parseChainId, parseNonNegativeInteger } from "../lib/chain-id"
+import { compactOrders, stripZeroProtocolFee, wantsCompact } from "../lib/compact"
 import { runEffect } from "../lib/effect-bridge"
 import { ZERO_PROTOCOL_FEE_BREAKDOWN } from "../lib/protocol-fee"
 import { TpSlService, TpSlServiceLive } from "../services/tp-sl.service"
@@ -249,7 +250,9 @@ tpSl.post("/orders", requireAuth, async (c) => {
     })
     const orderId = await runEffect(program.pipe(Effect.provide(tpSlLayer(c.env.DB))))
     // Phase 4 fee invariant: TP/SL is protocol-fee-free (only deposits pay); additive metadata only.
-    return c.json({ ok: true, orderId, protocolFee: ZERO_PROTOCOL_FEE_BREAKDOWN }, 201)
+    // BR compact: ?compact=1 drops the immutable zero breakdown (see lib/compact.ts).
+    const created = { ok: true, orderId, protocolFee: ZERO_PROTOCOL_FEE_BREAKDOWN }
+    return c.json(wantsCompact(c) ? stripZeroProtocolFee(created) : created, 201)
   } catch (err) {
     return c.json({ error: String(err) }, 500)
   }
@@ -325,11 +328,26 @@ tpSl.delete("/orders/:id", requireAuth, async (c) => {
 
 // ─── GET /api/v1/tp-sl/pools/:poolId ────────────────────────────────────────
 
+/** BR additive pagination: absent params preserve previous behavior (by-pool unbounded, by-user limit=100). */
+function parsePageParams(c: {
+  req: { query: (name: string) => string | undefined }
+}): { limit?: number; offset: number } | { error: string } {
+  const limitRaw = c.req.query("limit")
+  const offset = parseNonNegativeInteger(c.req.query("offset") ?? "0")
+  if (offset === null) return { error: "offset must be a non-negative integer" }
+  if (limitRaw === undefined) return { offset }
+  const limit = parseNonNegativeInteger(limitRaw)
+  if (limit === null || limit < 1 || limit > 500) return { error: "limit must be an integer from 1 to 500" }
+  return { limit, offset }
+}
+
 tpSl.get("/pools/:poolId", async (c) => {
   const poolId = c.req.param("poolId")
   if (!/^0x[a-fA-F0-9]{64}$/.test(poolId)) {
     return c.json({ error: "Invalid poolId (must be 0x + 64 hex chars)" }, 400)
   }
+  const page = parsePageParams(c)
+  if ("error" in page) return c.json({ error: page.error }, 400)
 
   const status = c.req.query("status") as string | undefined
   const validStatuses = ["pending", "triggered", "executed", "cancelled", "expired"] as const
@@ -343,9 +361,12 @@ tpSl.get("/pools/:poolId", async (c) => {
   try {
     const program = Effect.gen(function* () {
       const tpSlService = yield* TpSlService
-      return yield* tpSlService.listByPool(poolId.toLowerCase(), chainId, validatedStatus)
+      return yield* tpSlService.listByPool(poolId.toLowerCase(), chainId, validatedStatus, page.limit, page.offset)
     })
     const orders = await runEffect(program.pipe(Effect.provide(tpSlLayer(c.env.DB))))
+    if (wantsCompact(c)) {
+      return c.json(compactOrders(orders, { chainId, poolId: poolId.toLowerCase() }))
+    }
     return c.json({ orders, count: orders.length })
   } catch (err) {
     return c.json({ error: String(err) }, 500)
@@ -359,6 +380,8 @@ tpSl.get("/users/:address", async (c) => {
   if (!/^0x[a-fA-F0-9]{40}$/.test(address)) {
     return c.json({ error: "Invalid address" }, 400)
   }
+  const page = parsePageParams(c)
+  if ("error" in page) return c.json({ error: page.error }, 400)
 
   const chainId = chainIdFor(c)
   if (chainId === null) return c.json({ error: "Invalid chain configuration" }, 500)
@@ -366,9 +389,10 @@ tpSl.get("/users/:address", async (c) => {
   try {
     const program = Effect.gen(function* () {
       const tpSlService = yield* TpSlService
-      return yield* tpSlService.listByUser(address, chainId, 100)
+      return yield* tpSlService.listByUser(address, chainId, page.limit ?? 100, page.offset)
     })
     const orders = await runEffect(program.pipe(Effect.provide(tpSlLayer(c.env.DB))))
+    if (wantsCompact(c)) return c.json(compactOrders(orders, { chainId }))
     return c.json({ orders, count: orders.length })
   } catch (err) {
     return c.json({ error: String(err) }, 500)
@@ -392,6 +416,9 @@ tpSl.get("/triggerable/:poolId", async (c) => {
       return yield* tpSlService.getTriggerableOrders(poolId.toLowerCase(), chainId)
     })
     const orders = await runEffect(program.pipe(Effect.provide(tpSlLayer(c.env.DB))))
+    if (wantsCompact(c)) {
+      return c.json(compactOrders(orders, { chainId, poolId: poolId.toLowerCase() }))
+    }
     return c.json({ orders, count: orders.length })
   } catch (err) {
     return c.json({ error: String(err) }, 500)
