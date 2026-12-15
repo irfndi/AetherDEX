@@ -10,17 +10,17 @@ the workflow wins and this file is a bug.
 `ci-status` (`CI Status` check) is the branch-protection gate. It has
 `needs` on every gating job and **fails closed**:
 
-| Job | Runs when | Fails merge when |
-|---|---|---|
-| `release-version-guard` | tag pushes | tag/version mismatch, tag not on `main` |
-| `detect-changes` | always (non-schedule) | path-filter errors |
-| `quality` | code changes / tags | `bun run typecheck` or `bun run lint` fails; a `continue-on-error: true` mask appears in `.github/workflows/` or `.github/actions/`; workflow YAML invalid |
-| `actionlint` | `.github/**` changes | actionlint (incl. shellcheck on inline scripts) fails |
-| `contracts` | contract changes / tags | `forge build`, `forge test`, coverage < 90% (lines/statements/functions; branches reported), or Slither high/medium findings |
-| `backend` | `apps/api/**` changes / tags | typecheck, `vitest run`, or line coverage < 70% (`test:coverage` LCOV) |
-| `frontend` | `apps/web/**` changes / tags | route-tree gen, typecheck, tests, build artifact missing, or vitest coverage < 70% (threshold in `apps/web/vitest.config.ts`) |
-| `e2e` | frontend changes / tags | Playwright suite fails |
-| `echidna` | contract changes / weekly schedule | **only when a real harness exists** (`packages/contracts/test/echidna/echidna.yaml` + `.sol`): a broken invariant fails. Absent harness = transparent skip (success), never a fake pass over a fuzz that didn't run |
+| Job                     | Runs when                          | Fails merge when                                                                                                                                                                                                    |
+| ----------------------- | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `release-version-guard` | tag pushes                         | tag/version mismatch, tag not on `main`                                                                                                                                                                             |
+| `detect-changes`        | always (non-schedule)              | path-filter errors                                                                                                                                                                                                  |
+| `quality`               | code changes / tags                | `bun run typecheck` or `bun run lint` fails; a `continue-on-error: true` mask appears in `.github/workflows/` or `.github/actions/`; workflow YAML invalid                                                          |
+| `actionlint`            | `.github/**` changes               | actionlint (incl. shellcheck on inline scripts) fails                                                                                                                                                               |
+| `contracts`             | contract changes / tags            | `forge build`, `forge test`, coverage < 90% (lines/statements/functions; branches reported), or Slither high/medium findings                                                                                        |
+| `backend`               | `apps/api/**` changes / tags       | typecheck, `vitest run`, or line coverage < 70% (`test:coverage` LCOV)                                                                                                                                              |
+| `frontend`              | `apps/web/**` changes / tags       | route-tree gen, typecheck, tests, build artifact missing, or vitest coverage < 70% (threshold in `apps/web/vitest.config.ts`)                                                                                       |
+| `e2e`                   | frontend changes / tags            | Playwright suite fails                                                                                                                                                                                              |
+| `echidna`               | contract changes / weekly schedule | **only when a real harness exists** (`packages/contracts/test/echidna/echidna.yaml` + `.sol`): a broken invariant fails. Absent harness = transparent skip (success), never a fake pass over a fuzz that didn't run |
 
 Rules:
 
