@@ -42,8 +42,11 @@ function waitForMessage(socket: WebSocket, predicate: (message: unknown) => bool
   return promise
 }
 
-async function openSocket(stub: DurableObjectStub): Promise<{ socket: WebSocket; messages: unknown[] }> {
-  const response = await stub.fetch("https://hub/ws", { headers: { Upgrade: "websocket" } })
+async function openSocket(
+  stub: DurableObjectStub,
+  url = "https://hub/ws",
+): Promise<{ socket: WebSocket; messages: unknown[] }> {
+  const response = await stub.fetch(url, { headers: { Upgrade: "websocket" } })
   expect(response.status).toBe(101)
   const socket = response.webSocket
   if (!socket) throw new Error("Expected a WebSocket in the upgrade response")
@@ -117,6 +120,51 @@ describe("WebSocketHubDO", () => {
 
     watcher.socket.close(1000, "done")
     other.socket.close(1000, "done")
+  })
+
+  it("suppresses re-broadcast when the price is unchanged (delta only)", async () => {
+    const stub = env.WEBSOCKET_HUB.get(env.WEBSOCKET_HUB.idFromName("delta-suppression-pool"))
+    const watcher = await openSocket(stub)
+
+    const first = waitForMessage(watcher.socket, (m) => (m as { type?: string }).type === "price_update")
+    await postPrice(stub, priceFor("0xTokenF", 4.5))
+    expect(await first).toMatchObject({ type: "price_update", data: { tokenAddress: "0xTokenF", price: 4.5 } })
+
+    // Same price, newer timestamp: clients already hold this value, so the
+    // hub must fan it out to nobody. `delivered` in the POST response is the
+    // authoritative, synchronous count.
+    const repeat = await postPrice(stub, priceFor("0xTokenF", 4.5))
+    expect(((await repeat.json()) as { delivered: number }).delivered).toBe(0)
+
+    // A changed price is a real delta and goes out again.
+    const second = waitForMessage(watcher.socket, (m) => (m as { data?: { price?: number } }).data?.price === 4.75)
+    await postPrice(stub, priceFor("0xTokenF", 4.75))
+    expect(await second).toMatchObject({ type: "price_update", data: { price: 4.75 } })
+
+    // Exactly the two real deltas arrived, in order: no duplicate frame for
+    // the suppressed repeat (per-socket delivery is ordered, and the second
+    // frame landing proves anything sent earlier has been delivered).
+    const priceFrames = watcher.messages.filter((m) => (m as { type?: string }).type === "price_update")
+    expect(priceFrames).toHaveLength(2)
+
+    watcher.socket.close(1000, "done")
+  })
+
+  it("seeds the watch list from the /ws/prices/:tokenAddress upgrade URL", async () => {
+    const stub = env.WEBSOCKET_HUB.get(env.WEBSOCKET_HUB.idFromName("url-seeded-pool"))
+    const tokenE = await openSocket(stub, "https://hub/ws/prices/0xTokenE")
+    const tokenG = await openSocket(stub, "https://hub/ws/prices/0xTokenG")
+
+    // Producer casing differs from the URL casing (0xTokenE vs 0xtokene):
+    // matching is case-insensitive, and only the seeded socket receives it.
+    const frame = waitForMessage(tokenE.socket, (m) => (m as { type?: string }).type === "price_update")
+    const res = await postPrice(stub, priceFor("0xtokene", 9.5))
+    expect(((await res.json()) as { delivered: number }).delivered).toBe(1)
+    expect(await frame).toMatchObject({ type: "price_update", data: { tokenAddress: "0xtokene", price: 9.5 } })
+    expect(tokenG.messages.some((m) => (m as { type?: string }).type === "price_update")).toBe(false)
+
+    tokenE.socket.close(1000, "done")
+    tokenG.socket.close(1000, "done")
   })
 
   it("sends a sanitized error for malformed frames without leaking exception details", async () => {
