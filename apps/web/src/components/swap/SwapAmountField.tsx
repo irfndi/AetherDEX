@@ -1,3 +1,4 @@
+import type { TokenBalanceStatus } from "../../hooks/useTokenBalance"
 import { TokenChip } from "../TokenChip"
 import { type Token, TokenSearch } from "../TokenSearch"
 
@@ -9,6 +10,9 @@ interface SwapAmountFieldProps {
   onTokenChange: (token: Token) => void
   placeholder?: string
   readOnly?: boolean
+  /** Formatted real balance for the connected wallet; only meaningful when balanceState is "ready". */
+  balance?: string | undefined
+  balanceState?: TokenBalanceStatus | undefined
 }
 
 export function SwapAmountField({
@@ -19,12 +23,20 @@ export function SwapAmountField({
   onTokenChange,
   placeholder = "0.0",
   readOnly = false,
+  balance,
+  balanceState = "unavailable",
 }: SwapAmountFieldProps) {
+  const balanceLabel =
+    balanceState === "ready" && balance !== undefined
+      ? `Balance: ${balance}`
+      : balanceState === "loading"
+        ? "Balance: loading…"
+        : "Balance unavailable"
   return (
     <div className="rounded-xl border hairline bg-base-200/60 p-4">
       <div className="mb-1 flex items-center justify-between text-xs text-base-content/60">
         <span>{label}</span>
-        <span>Balance: 0.0</span>
+        <span>{balanceLabel}</span>
       </div>
       <div className="flex items-center gap-3">
         <input

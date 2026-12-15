@@ -29,6 +29,7 @@ import { PoolServiceLive } from "../services/pool.service"
 import {
   type QuoteEngineMode,
   type SwapQuote,
+  SwapQuoteError,
   SwapService,
   SwapServiceDeps,
   SwapServiceLive,
@@ -132,6 +133,23 @@ const swapServiceLayer = (env: QuoteEnv) => {
   )
 }
 
+/**
+ * Map a SwapService failure to its documented typed HTTP shape. A fresh
+ * stack with no seeded pool fails resolvePoolMeta with reason "no_pool" —
+ * that is a client-visible 404 ({ error, reason: "no_pool" }), never a 500.
+ * Other typed reasons keep their client-safe messages; unexpected failures
+ * stay a generic 500 without leaking internals (Effect throws the typed
+ * error itself, so `instanceof` is reliable here — same pattern as v3-quote).
+ */
+function mapSwapQuoteError(err: unknown): { status: 400 | 404 | 422 | 500; body: { error: string; reason?: string } } {
+  if (err instanceof SwapQuoteError) {
+    const status = err.reason === "no_pool" ? 404 : err.reason === "invalid_amount" ? 400 : 422
+    return { status, body: { error: err.message, reason: err.reason } }
+  }
+  console.error("[swap] quote/build failed:", err)
+  return { status: 500, body: { error: "Internal server error" } }
+}
+
 // ─── GET /quote ──────────────────────────────────────────────────────────────
 
 /**
@@ -179,7 +197,8 @@ swap.get("/quote", async (c) => {
     const body = { ...quote, protocolFee: ZERO_PROTOCOL_FEE_BREAKDOWN }
     return c.json(wantsCompact(c) ? stripZeroProtocolFee(body) : body)
   } catch (err) {
-    return c.json({ error: String(err) }, 500)
+    const mapped = mapSwapQuoteError(err)
+    return c.json(mapped.body, mapped.status)
   }
 })
 
@@ -225,7 +244,8 @@ swap.post(
       const body = { ...calldata, protocolFee: ZERO_PROTOCOL_FEE_BREAKDOWN }
       return c.json(wantsCompact(c) ? stripZeroProtocolFee(body) : body)
     } catch (err) {
-      return c.json({ error: String(err) }, 500)
+      const mapped = mapSwapQuoteError(err)
+      return c.json(mapped.body, mapped.status)
     }
   },
 )
