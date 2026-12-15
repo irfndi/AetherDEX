@@ -29,12 +29,12 @@ AETHERDEX_ROUTER=0x... AETHERDEX_HOOK=0x... AETHERDEX_TREASURY=0x... \
 
 ### Expected Addresses (Sepolia)
 
-| Contract | Address |
-|----------|---------|
+| Contract                 | Address                                      |
+| ------------------------ | -------------------------------------------- |
 | PoolManager (Uniswap V4) | `0xE03A1074c86CFeDd5C142C4F04F1a1536e203543` |
-| AetherHook | (deployed) |
-| AetherFactory | (deployed) |
-| AetherRouter | (deployed) |
+| AetherHook               | (deployed)                                   |
+| AetherFactory            | (deployed)                                   |
+| AetherRouter             | (deployed)                                   |
 
 ## Backend (Cloudflare Workers)
 

@@ -4,7 +4,7 @@
  */
 
 import { Effect, Layer } from "effect"
-import { SqlClient } from "effect/unstable/sql"
+import { SqlClient } from "effect/sql"
 import { getAddress } from "viem"
 import { beforeEach, describe, expect, it } from "vitest"
 import { TokenListValidationError, validateTokenList } from "../../src/lib/token-list"
