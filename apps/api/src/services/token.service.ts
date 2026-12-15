@@ -4,7 +4,7 @@
  */
 
 import { Context, Effect, Layer } from "effect"
-import { SqlClient } from "effect/unstable/sql"
+import { SqlClient } from "effect/sql"
 import { getAddress } from "viem"
 import { rowToToken } from "../db/schema"
 
