@@ -1,4 +1,5 @@
 import { env } from "cloudflare:test"
+import { decodeCompactTokenList } from "@aetherdex/shared"
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 import m0001 from "../migrations/0001_initial_schema.sql?raw"
 import m0002 from "../migrations/0002_seed_data.sql?raw"
@@ -72,6 +73,26 @@ const stubTokenList = () =>
 beforeEach(async () => {
   await env.CACHE.delete("token-list:v1:chain:1").catch(() => undefined)
   await env.DB.prepare("DELETE FROM tokens WHERE chain_id = 1").run()
+})
+
+describe("GET /api/v1/tokens (list)", () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it("BR compact=1 decodes to the default token list in fewer bytes", async () => {
+    vi.stubGlobal("fetch", stubTokenList())
+    const def = await tokens.request("/", undefined, testEnv())
+    expect(def.status).toBe(200)
+    const defText = await def.text()
+    const defBody = JSON.parse(defText) as { tokens: unknown[]; count: number }
+    expect(defBody.count).toBe(2)
+
+    const res = await tokens.request("/?compact=1", undefined, testEnv())
+    expect(res.status).toBe(200)
+    const compactText = await res.text()
+    const decoded = decodeCompactTokenList(JSON.parse(compactText))
+    expect(decoded.tokens).toEqual(defBody.tokens)
+    expect(compactText.length).toBeLessThan(defText.length)
+  })
 })
 
 describe("GET /api/v1/tokens/:address", () => {

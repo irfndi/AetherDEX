@@ -13,6 +13,7 @@ import { type AuthVariables, requireAuth } from "../auth/middleware"
 import { makeDbLayer } from "../db/client"
 import { recordSwap } from "../db/queries"
 import { parseChainId } from "../lib/chain-id"
+import { stripZeroProtocolFee, wantsCompact } from "../lib/compact"
 import { runEffect } from "../lib/effect-bridge"
 import { ZERO_PROTOCOL_FEE_BREAKDOWN } from "../lib/protocol-fee"
 import { readCircuitBreakerConfig, type SafetyEnv } from "../lib/safety-config"
@@ -172,9 +173,11 @@ swap.get("/quote", async (c) => {
         slippageTolerance,
       })
     })
-    const quote = await Effect.runPromise(program.pipe(Effect.provide(swapServiceLayer(c.env))))
+    const quote = await runEffect(program.pipe(Effect.provide(swapServiceLayer(c.env))))
     // Phase 4 fee invariant: swaps are protocol-fee-free (only deposits pay); additive metadata only.
-    return c.json({ ...quote, protocolFee: ZERO_PROTOCOL_FEE_BREAKDOWN })
+    // BR compact: ?compact=1 drops the immutable zero breakdown (145B of every quote).
+    const body = { ...quote, protocolFee: ZERO_PROTOCOL_FEE_BREAKDOWN }
+    return c.json(wantsCompact(c) ? stripZeroProtocolFee(body) : body)
   } catch (err) {
     return c.json({ error: String(err) }, 500)
   }
@@ -217,9 +220,10 @@ swap.post(
         const swapService = yield* SwapService
         return yield* swapService.buildCalldata(quote, recipient)
       })
-      const calldata = await Effect.runPromise(program.pipe(Effect.provide(swapServiceLayer(c.env))))
+      const calldata = await runEffect(program.pipe(Effect.provide(swapServiceLayer(c.env))))
       // Phase 4 fee invariant: swap calldata carries no protocol fee; additive indicator only.
-      return c.json({ ...calldata, protocolFee: ZERO_PROTOCOL_FEE_BREAKDOWN })
+      const body = { ...calldata, protocolFee: ZERO_PROTOCOL_FEE_BREAKDOWN }
+      return c.json(wantsCompact(c) ? stripZeroProtocolFee(body) : body)
     } catch (err) {
       return c.json({ error: String(err) }, 500)
     }
