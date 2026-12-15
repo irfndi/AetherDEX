@@ -1,4 +1,4 @@
-import { type FormEvent, useState } from "react"
+import { type FormEvent, useCallback, useMemo, useState } from "react"
 import { encodeFunctionData, getAddress, isAddress, parseUnits } from "viem"
 import { useAccount, useChainId, usePublicClient, useSwitchChain, useWalletClient } from "wagmi"
 import { API_URL } from "../../lib/api"
@@ -99,13 +99,25 @@ export function LiquidityForm({ pool, token0, token1 }: LiquidityFormProps) {
   const [preparing, setPreparing] = useState(false)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
 
-  const validation = validateLiquidityForm(values, pool.tickSpacing)
+  const validation = useMemo(() => validateLiquidityForm(values, pool.tickSpacing), [values, pool.tickSpacing])
   const errors = submitted ? validation.errors : {}
   const selectedToken = values.tokenSide === "token0" ? token0 : token1
   const otherToken = values.tokenSide === "token0" ? token1 : token0
   const walletName = address ? `${address.slice(0, 6)}…${address.slice(-4)}` : "Wallet not connected"
-  const depositFee = deriveDepositFeeEstimate(values.amount, selectedToken?.decimals ?? null)
+  const selectedDecimals = selectedToken?.decimals ?? null
+  // Fee estimate does bigint parseUnits work; only recompute when its inputs change.
+  const depositFee = useMemo(
+    () => deriveDepositFeeEstimate(values.amount, selectedDecimals),
+    [values.amount, selectedDecimals],
+  )
   const feeSymbolSuffix = selectedToken ? ` ${selectedToken.symbol}` : ""
+
+  // Stable identity so the memoized RangeSelector doesn't re-render (and
+  // rebuild its depth bars) on unrelated form keystrokes.
+  const handleRangeChange = useCallback(({ lowerTick, upperTick }: { lowerTick: number; upperTick: number }) => {
+    setValues((current) => ({ ...current, lowerTick: String(lowerTick), upperTick: String(upperTick) }))
+    setRequest(null)
+  }, [])
 
   const updateValue = (field: keyof LiquidityFormValues, value: string) => {
     setValues((current) => ({ ...current, [field]: value }))
@@ -307,10 +319,7 @@ export function LiquidityForm({ pool, token0, token1 }: LiquidityFormProps) {
               lowerTick={parseTick(values.lowerTick, pool.currentTick - pool.tickSpacing * 10)}
               tickSpacing={pool.tickSpacing}
               upperTick={parseTick(values.upperTick, pool.currentTick + pool.tickSpacing * 10)}
-              onChange={({ lowerTick, upperTick }) => {
-                setValues((current) => ({ ...current, lowerTick: String(lowerTick), upperTick: String(upperTick) }))
-                setRequest(null)
-              }}
+              onChange={handleRangeChange}
             />
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <Input

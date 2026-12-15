@@ -1,5 +1,5 @@
 import type { Token as DefaultListToken } from "@aetherdex/shared"
-import { Fragment, useCallback, useEffect, useRef, useState } from "react"
+import { Fragment, memo, useCallback, useEffect, useRef, useState } from "react"
 import { isValidAddress, shortenAddress } from "../lib/address"
 import { fetchTokenByAddress, fetchTokens } from "../lib/api"
 
@@ -34,24 +34,72 @@ const ALLOWED_IMAGE_HOSTS = new Set([
   "cdn.dexscreener.com",
 ])
 
+const safeImageUrlCache = new Map<string, boolean>()
+
 function isSafeImageUrl(url: string): boolean {
+  const cached = safeImageUrlCache.get(url)
+  if (cached !== undefined) return cached
+  let result: boolean
   try {
     const parsed = new URL(url)
-    if (parsed.protocol !== "https:") return false
-    return ALLOWED_IMAGE_HOSTS.has(parsed.hostname)
+    result = parsed.protocol === "https:" && ALLOWED_IMAGE_HOSTS.has(parsed.hostname)
   } catch {
-    return false
+    result = false
   }
+  // Bounded: token logos are a small, stable set; drop rather than grow.
+  if (safeImageUrlCache.size >= 256) safeImageUrlCache.clear()
+  safeImageUrlCache.set(url, result)
+  return result
 }
 
 const DEFAULT_LIST_LIMIT = 100
 
-function TokenListItem({ token, isSelected, onSelect }: { token: Token; isSelected: boolean; onSelect: () => void }) {
+/**
+ * The default token list is page-global data, but each picker used to fetch,
+ * decode, and retain its own copy (the swap page mounts two pickers). One
+ * shared in-flight/result promise per session: a failure clears the cache so
+ * reopening a picker still retries.
+ */
+let defaultTokensPromise: Promise<Token[]> | null = null
+
+function loadDefaultTokens(): Promise<Token[]> {
+  if (!defaultTokensPromise) {
+    defaultTokensPromise = (async (): Promise<Token[]> => {
+      try {
+        const res = await fetchTokens({ limit: DEFAULT_LIST_LIMIT })
+        return res.tokens.map(toToken)
+      } catch (error) {
+        defaultTokensPromise = null
+        throw error
+      }
+    })()
+  }
+  return defaultTokensPromise
+}
+
+/** Test-only: drop the shared default-list cache between stubbed-fetch cases. */
+export function resetDefaultTokenListCache(): void {
+  defaultTokensPromise = null
+}
+
+const TokenListItem = memo(function TokenListItem({
+  token,
+  isSelected,
+  onSelect,
+}: {
+  token: Token
+  isSelected: boolean
+  onSelect: (token: Token) => void
+}) {
   return (
     <li key={token.address}>
-      <button type="button" className={`flex items-center gap-3 ${isSelected ? "active" : ""}`} onClick={onSelect}>
+      <button
+        type="button"
+        className={`flex items-center gap-3 ${isSelected ? "active" : ""}`}
+        onClick={() => onSelect(token)}
+      >
         {token.logoURI && isSafeImageUrl(token.logoURI) ? (
-          <img src={token.logoURI} alt={token.symbol} className="size-6 rounded-full" />
+          <img src={token.logoURI} alt={token.symbol} className="size-6 rounded-full" loading="lazy" decoding="async" />
         ) : (
           <div className="avatar placeholder">
             <div className="bg-base-300 size-6 rounded-full text-[0.625rem]">
@@ -70,7 +118,7 @@ function TokenListItem({ token, isSelected, onSelect }: { token: Token; isSelect
       </button>
     </li>
   )
-}
+})
 
 /**
  * Token search backed by the API's `/tokens` endpoint — the canonical Uniswap
@@ -104,11 +152,11 @@ export function TokenSearch({ onSelect, selectedToken, placeholder = "Search tok
   useEffect(() => {
     if (!isOpen || defaultsLoadedRef.current) return
     let cancelled = false
-    fetchTokens({ limit: DEFAULT_LIST_LIMIT })
-      .then((res) => {
+    loadDefaultTokens()
+      .then((tokens) => {
         if (cancelled) return
         defaultsLoadedRef.current = true
-        setDefaultTokens(res.tokens.map(toToken))
+        setDefaultTokens(tokens)
       })
       .catch(() => {
         if (!cancelled) setDefaultTokens([])
@@ -161,12 +209,17 @@ export function TokenSearch({ onSelect, selectedToken, placeholder = "Search tok
     }
   }, [query, searchTokens])
 
-  const handleSelect = (token: Token) => {
-    onSelect(token)
-    setQuery("")
-    setIsOpen(false)
-    setResults([])
-  }
+  // Stable identity so memoized TokenListItems don't re-render (and re-parse
+  // logo URLs) on every keystroke just because this closure is new.
+  const handleSelectToken = useCallback(
+    (token: Token) => {
+      onSelect(token)
+      setQuery("")
+      setIsOpen(false)
+      setResults([])
+    },
+    [onSelect],
+  )
 
   return (
     <div ref={containerRef} className="relative">
@@ -225,7 +278,7 @@ export function TokenSearch({ onSelect, selectedToken, placeholder = "Search tok
                 key={token.address}
                 token={token}
                 isSelected={selectedToken?.address === token.address}
-                onSelect={() => handleSelect(token)}
+                onSelect={handleSelectToken}
               />
             ))}
 
@@ -235,7 +288,7 @@ export function TokenSearch({ onSelect, selectedToken, placeholder = "Search tok
                   key={token.address}
                   token={token}
                   isSelected={selectedToken?.address === token.address}
-                  onSelect={() => handleSelect(token)}
+                  onSelect={handleSelectToken}
                 />
               ))}
           </ul>

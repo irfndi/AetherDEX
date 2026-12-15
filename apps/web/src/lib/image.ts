@@ -9,10 +9,19 @@ const SAFE_IMAGE_PROTOCOLS: Record<string, true> = {
  * paths — is rejected so untrusted token-list logoURI values cannot leak
  * referrers/IPs to arbitrary hosts or silently break on https pages.
  */
+const safeImageUrlCache = new Map<string, boolean>()
+
 export function isSafeImageUrl(url: string): boolean {
+  const cached = safeImageUrlCache.get(url)
+  if (cached !== undefined) return cached
+  let result: boolean
   try {
-    return SAFE_IMAGE_PROTOCOLS[new URL(url).protocol] === true
+    result = SAFE_IMAGE_PROTOCOLS[new URL(url).protocol] === true
   } catch {
-    return false
+    result = false
   }
+  // Bounded: logo URLs are a small, stable set; clear rather than grow.
+  if (safeImageUrlCache.size >= 512) safeImageUrlCache.clear()
+  safeImageUrlCache.set(url, result)
+  return result
 }
