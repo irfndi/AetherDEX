@@ -83,7 +83,7 @@ describe("TpSlOrdersList", () => {
     renderList({
       orders: [order({ id: 4, status: "executed", executedAt: NOW }), order({ id: 5, deadline: NOW - 1 })],
     })
-    expect(screen.getByText(/Executed/)).toBeDefined()
+    expect(screen.getAllByText(/Executed/).length).toBeGreaterThan(0)
     expect(screen.getByText(/Expired/)).toBeDefined()
     expect(screen.queryByRole("button", { name: /Cancel order #4/ })).toBeNull()
     expect(screen.queryByRole("button", { name: /Cancel order #5/ })).toBeNull()
@@ -104,6 +104,23 @@ describe("TpSlOrdersList", () => {
     render(<TpSlOrdersList {...renderListProps({ isPending: true, orders: null })} />)
     expect(screen.getByRole("status")).toBeDefined()
     expect(screen.getByText(/Loading TP\/SL orders/)).toBeDefined()
+  })
+
+  it("shows execution output for executed orders with symbol direction", () => {
+    renderList({
+      orders: [
+        order({
+          id: 6,
+          status: "executed",
+          executedAt: NOW,
+          executionTxHash: `0x${"ef".repeat(32)}`,
+          executionAmountOut: "4500000000",
+        }),
+      ],
+    })
+    expect(screen.getByText(/WETH → USDC/)).toBeDefined()
+    expect(screen.getByText(/4500 USDC/)).toBeDefined()
+    expect(screen.getByText(/Executed 2023-11-14/)).toBeDefined()
   })
 
   it("shows the API error with a retry action", () => {

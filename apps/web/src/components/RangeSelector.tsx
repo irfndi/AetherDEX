@@ -1,5 +1,11 @@
 import { memo, useMemo } from "react"
-import { formatTickPrice, RANGE_WINDOW_SPACINGS } from "../lib/liquidity"
+import {
+  formatTickPrice,
+  formatTickRangeWidth,
+  getRangeStatus,
+  RANGE_STATUS_LABELS,
+  RANGE_WINDOW_SPACINGS,
+} from "../lib/liquidity"
 
 /** Cap on rendered depth bars: past this, buckets of ticks share one bar. */
 const MAX_DEPTH_BARS = 120
@@ -70,14 +76,26 @@ export const RangeSelector = memo(function RangeSelector({
     token0Decimals !== undefined && token1Decimals !== undefined
       ? formatTickPrice(upper, token0Decimals, token1Decimals)
       : null
+  const currentPrice =
+    token0Decimals !== undefined && token1Decimals !== undefined
+      ? formatTickPrice(currentTick, token0Decimals, token1Decimals)
+      : null
+  const rangeWidth =
+    token0Decimals !== undefined && token1Decimals !== undefined
+      ? formatTickRangeWidth(lower, upper, token0Decimals, token1Decimals)
+      : null
+  const rangeStatus = getRangeStatus(currentTick, lower, upper)
 
   return (
     <fieldset className="rounded-box border border-base-300 bg-base-200/35 p-3" aria-label="Visual price range">
       <div className="mb-3 flex items-center justify-between gap-3 text-xs">
         <span className="font-medium text-base-content/70">Visual range selector</span>
-        <span className="font-mono text-base-content/55">Current {currentTick}</span>
+        <span className="font-mono text-base-content/55">
+          Current {currentTick}
+          {currentPrice ? ` · ${currentPrice}` : ""}
+        </span>
       </div>
-      <div className="relative h-24 overflow-hidden rounded-box border border-base-300 bg-base-100 px-3 pb-3 pt-5">
+      <div className="relative h-28 overflow-hidden rounded-box border border-base-300 bg-base-100 px-3 pb-3 pt-5">
         {barHeights && barHeights.length > 0 && !windowEmpty ? (
           <div
             className="absolute inset-x-3 bottom-3 flex h-14 items-end gap-1 opacity-70"
@@ -119,7 +137,8 @@ export const RangeSelector = memo(function RangeSelector({
         </div>
         <input
           aria-label="Lower tick range handle"
-          className="range range-primary absolute inset-x-2 top-1 z-10 h-5 [--range-shdw:transparent]"
+          aria-valuetext={lowerPrice ? `Tick ${lower}, price ${lowerPrice}` : `Tick ${lower}`}
+          className="range range-primary absolute inset-x-2 top-1 z-10 h-6 [--range-shdw:transparent]"
           max={maximum - spacing}
           min={minimum}
           step={spacing}
@@ -131,7 +150,8 @@ export const RangeSelector = memo(function RangeSelector({
         />
         <input
           aria-label="Upper tick range handle"
-          className="range range-primary absolute inset-x-2 top-10 z-10 h-5 [--range-shdw:transparent]"
+          aria-valuetext={upperPrice ? `Tick ${upper}, price ${upperPrice}` : `Tick ${upper}`}
+          className="range range-primary absolute inset-x-2 top-12 z-10 h-6 [--range-shdw:transparent]"
           max={maximum}
           min={minimum + spacing}
           step={spacing}
@@ -153,6 +173,13 @@ export const RangeSelector = memo(function RangeSelector({
           {upperPrice ? ` · ${upperPrice}` : ""}
         </span>
       </div>
+      <p className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-base-content/70">
+        <span className={`badge badge-sm ${rangeStatus === "in_range" ? "badge-success" : "badge-ghost"}`}>
+          {RANGE_STATUS_LABELS[rangeStatus]}
+        </span>
+        {rangeWidth ? <span>Range width {rangeWidth} lower to upper</span> : null}
+        <span className="text-base-content/50">Drag either handle, or type the exact ticks below.</span>
+      </p>
     </fieldset>
   )
 })

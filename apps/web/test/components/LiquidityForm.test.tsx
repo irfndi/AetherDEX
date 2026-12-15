@@ -4,10 +4,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { useAccount, useChainId, usePublicClient, useSwitchChain, useWalletClient } from "wagmi"
 import { LiquidityForm, type Pool, type Token } from "../../src/components/liquidity/LiquidityForm"
 
+const { balanceRead } = vi.hoisted(() => ({
+  balanceRead: vi.fn(() => ({ isPending: true, isLoading: false, isError: false, data: undefined })),
+}))
+
 vi.mock("wagmi", () => ({
   useAccount: vi.fn(),
+  useBalance: balanceRead,
   useChainId: vi.fn(),
   usePublicClient: vi.fn(),
+  useReadContract: balanceRead,
   useSwitchChain: vi.fn(),
   useWalletClient: vi.fn(),
 }))
@@ -151,5 +157,55 @@ describe("LiquidityForm fee surface", () => {
     expect(screen.getByText("0.000999 USDC")).toBeDefined()
     expect(screen.queryByText(/no entry fee taken/i)).toBeNull()
     expect(container.textContent).toContain("same fee on the v4 router and the v3 zap")
+  })
+
+  it("labels the pool fee as LP fee and avoids the misleading privately CTA", () => {
+    render(<LiquidityForm pool={poolFixture()} token0={token0} token1={token1} />)
+    expect(screen.getByText("Pool fee (to LPs)")).toBeDefined()
+    expect(screen.queryByRole("button", { name: /privately/i })).toBeNull()
+  })
+})
+
+describe("LiquidityForm balance and validation surfacing", () => {
+  function connectWithBalance(rawValue: bigint, formatted: string) {
+    vi.mocked(useAccount).mockReturnValue({
+      address: "0x5555555555555555555555555555555555555555",
+      isConnected: true,
+    } as never)
+    balanceRead.mockReturnValue({
+      isPending: false,
+      isLoading: false,
+      isError: false,
+      data: rawValue,
+      value: rawValue,
+      decimals: 6,
+      formatted,
+    } as never)
+  }
+
+  it("shows the real balance, MAX fills it, and an excess amount warns before signing", async () => {
+    const user = userEvent.setup()
+    connectWithBalance(5_000_000n, "5")
+    render(<LiquidityForm pool={poolFixture()} token0={token0} token1={token1} />)
+
+    expect(screen.getByText(/Balance: 5 USDC/)).toBeDefined()
+    await user.click(screen.getByRole("button", { name: /Use full USDC balance/ }))
+    expect(screen.getByLabelText(/Amount \(USDC\)/)).toHaveValue("5")
+
+    await user.clear(screen.getByLabelText(/Amount \(USDC\)/))
+    await user.type(screen.getByLabelText(/Amount \(USDC\)/), "6")
+    expect(screen.getByText(/exceeds your USDC balance/)).toBeDefined()
+  })
+
+  it("keeps the connected submit enabled so invalid input surfaces field errors", async () => {
+    const user = userEvent.setup()
+    connectWithBalance(5_000_000n, "5")
+    render(<LiquidityForm pool={poolFixture()} token0={token0} token1={token1} />)
+
+    const submit = screen.getByRole("button", { name: "Add liquidity" })
+    expect((submit as HTMLButtonElement).disabled).toBe(false)
+    await user.click(submit)
+    expect(await screen.findByText("Enter an amount greater than zero.")).toBeDefined()
+    expect(screen.getByText(/Fix the highlighted fields/)).toBeDefined()
   })
 })

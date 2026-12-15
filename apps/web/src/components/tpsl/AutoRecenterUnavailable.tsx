@@ -21,6 +21,11 @@ export function AutoRecenterUnavailableCard() {
           recenters are not executed by the keeper today. A working-looking toggle would create a policy that never
           runs, so none is offered until the backend grows the policy endpoints and an execution path.
         </p>
+        <p className="mt-2 text-sm text-base-content/60">
+          Manual rebalance is different: you can prepare a close, collect and re-mint intent above, but that also does
+          not execute until the deployed manager and router configuration exists. Neither flow will show a success or
+          transaction state before a transaction is actually submitted.
+        </p>
         <label className="mt-4 flex items-center gap-3 text-sm text-base-content/60">
           <input
             type="checkbox"

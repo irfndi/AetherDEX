@@ -51,6 +51,8 @@ export interface TpSlPoolContext {
   readonly tickSpacing: number
   readonly hookAddress: string | null
   readonly sqrtPriceX96: string
+  /** Indexed current tick when the pool payload carries it; drives range status copy only. */
+  readonly currentTick?: number | undefined
 }
 
 export interface TpSlTokenContext {
