@@ -5,7 +5,9 @@ export type PoolsQueryFilters = Pick<ListPoolsOptions, "sortBy" | "sortDirection
 
 /**
  * TanStack-Query resolver for the shared, typed AetherDEX pools API. The query
- * function calls `listPools`, which decodes the response with the shared
+ * function calls `listPools`, which negotiates the BR compact v1 wire format
+ * (`?compact=1`, decoded losslessly via the shared compact decoders with
+ * legacy fallback) and validates the decoded rows with the shared
  * `decodePoolListResponse` helper, so the data is typed end-to-end from the
  * `@aetherdex/shared` contract into the UI. The TanStack `context` abort
  * signal is forwarded to fetch so cancelled/unmounted queries stop the
