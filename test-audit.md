@@ -14,12 +14,12 @@ Exact commands run (deps installed first with
 1083 packages, 697.57s; the vite-plus `bun` shim on the default PATH rejects
 `packageManager: bun@canary`, so the real bun 1.4.4 binary was used):
 
-| Suite | Command (workdir) | Files | Tests | Vitest duration |
-|---|---|---|---|---|
-| web | `../../node_modules/.bin/vitest run` (`apps/web`) | 33 passed | 298 passed | 16.35s |
-| api | `../../node_modules/.bin/vitest run` (`apps/api`) | 51 passed | 381 passed | 176.27s |
-| shared | `../../node_modules/.bin/vitest run` (`packages/shared`) | 1 passed | 6 passed | 2.45s |
-| **Total** | | **85** | **685** | **195.07s** (sum of per-suite durations) |
+| Suite     | Command (workdir)                                        | Files     | Tests      | Vitest duration                          |
+| --------- | -------------------------------------------------------- | --------- | ---------- | ---------------------------------------- |
+| web       | `../../node_modules/.bin/vitest run` (`apps/web`)        | 33 passed | 298 passed | 16.35s                                   |
+| api       | `../../node_modules/.bin/vitest run` (`apps/api`)        | 51 passed | 381 passed | 176.27s                                  |
+| shared    | `../../node_modules/.bin/vitest run` (`packages/shared`) | 1 passed  | 6 passed   | 2.45s                                    |
+| **Total** |                                                          | **85**    | **685**    | **195.07s** (sum of per-suite durations) |
 
 All green at baseline (exit 0 each). Playwright e2e under `apps/web/test/e2e`
 is excluded from the web vitest project (`test/e2e/**`), so e2e deletions
@@ -29,12 +29,12 @@ below (9 Playwright tests) are not in these counts.
 
 Same commands, exit 0 each:
 
-| Suite | Files | Tests | Vitest duration | Delta |
-|---|---|---|---|---|
-| web | 30 passed | 214 passed | 12.41s | −3 files, −84 tests, −3.94s |
-| api | 50 passed | 355 passed | 139.89s | −1 file, −26 tests, −36.38s |
-| shared | 1 passed | 6 passed | 1.24s | ±0, −1.21s |
-| **Total** | **81** | **575** | **153.54s** | **−4 files, −110 tests, −41.53s (−21%)** |
+| Suite     | Files     | Tests      | Vitest duration | Delta                                    |
+| --------- | --------- | ---------- | --------------- | ---------------------------------------- |
+| web       | 30 passed | 214 passed | 12.41s          | −3 files, −84 tests, −3.94s              |
+| api       | 50 passed | 355 passed | 139.89s         | −1 file, −26 tests, −36.38s              |
+| shared    | 1 passed  | 6 passed   | 1.24s           | ±0, −1.21s                               |
+| **Total** | **81**    | **575**    | **153.54s**     | **−4 files, −110 tests, −41.53s (−21%)** |
 
 Caveat on runtime: api duration is dominated by workerd import/transform and
 other agents were running installs/tests on the same machine during both

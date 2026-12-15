@@ -24,10 +24,10 @@ decision"; live-execution equivalence is a later, larger seam.
 ```ts
 interface KeeperReplayRecord {
   version: 1
-  recordedAtMs: number          // the logical clock — replaces Date.now()
-  chainId: number               // chain-qualified, per AGENTS.md data rules
+  recordedAtMs: number // the logical clock — replaces Date.now()
+  chainId: number // chain-qualified, per AGENTS.md data rules
   input: {
-    position: PositionPolicy    // full policy-row snapshot at capture
+    position: PositionPolicy // full policy-row snapshot at capture
     currentTick: number
     tickLower: number
     tickUpper: number
@@ -78,7 +78,7 @@ that lands, the cross-check test is the guardrail.
    month alongside trade-history archives (never D1 hot tables).
 3. Replay = pure function over records (no DB/network/wall-clock):
    `replayKeeperRecord(record, evaluator)` → `{ok, mismatches}`.
-   A mismatch after a service change is a *behaviour change to review*,
+   A mismatch after a service change is a _behaviour change to review_,
    not automatically a bug — the diff is the review artifact.
 
 Out of scope for the stub, named so nobody over-claims:
