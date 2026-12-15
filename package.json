@@ -5,6 +5,12 @@
   "description": "AetherDEX — lean spot DEX on Uniswap V4, deployed on Cloudflare stack",
   "type": "module",
   "scripts": {
+    "bootstrap": "bash tooling/scripts/bootstrap.sh",
+    "env:check": "bash tooling/scripts/bootstrap.sh --check-only",
+    "stack:dev": "bun run --filter @aetherdex/api d1:migrate:local && bun run dev",
+    "check:fast": "tsc --noEmit -p tsconfig.json && bun run --filter @aetherdex/shared typecheck && bun run --filter @aetherdex/web typecheck && biome check --error-on-warnings .",
+    "test:fast": "bun run --filter @aetherdex/shared test && bun run --filter @aetherdex/web test",
+    "verify": "bun run typecheck && bun run lint",
     "dev": "bun run --filter '*' dev",
     "build": "bun run --filter '*' --if-present build",
     "test": "vitest run && bun run contracts:test",
