@@ -10,8 +10,12 @@
  *
  * Contract addresses are deployment config (Phase-0 G5) — read from env,
  * never hardcoded. When `STATE_VIEW_ADDRESS` / `RPC_URL` are unset the
- * unconfigured layer fails with `reason: "not_configured"` so callers can
- * fall back to the legacy D1 approximation (rollback path per the plan).
+ * unconfigured layer fails with `reason: "not_configured"`. Callers must
+ * fail closed on that error: the legacy D1 constant-product approximation
+ * (two equal reserves = a silent 1:1 quote, wrong by orders of magnitude
+ * on unequal-decimal pairs) may only ever run behind an explicit
+ * deployment opt-in (`QUOTE_ENGINE_MODE=legacy`), never as the default
+ * fallback for an unconfigured deployment (#360).
  */
 
 import { Token } from "@uniswap/sdk-core"
@@ -157,7 +161,7 @@ export const unconfiguredChainStateReaderLayer: Layer.Layer<ChainStateReader> = 
     Effect.fail(
       new OnChainReadError(
         "not_configured",
-        "On-chain reads are not configured (missing STATE_VIEW_ADDRESS / RPC_URL) — wire them in Phase-0 G5",
+        "On-chain reads are not configured (missing STATE_VIEW_ADDRESS / RPC_URL) — refusing to quote from fallback data",
       ),
     ),
 })
