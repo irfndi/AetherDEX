@@ -11,6 +11,13 @@ interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   loading?: boolean
 }
 
+const SIZE_CLASS: Record<Size, string> = {
+  xs: "btn-xs",
+  sm: "btn-sm min-h-10",
+  md: "btn-md min-h-11",
+  lg: "btn-lg min-h-12",
+}
+
 export function Button({
   children,
   className = "",
@@ -22,17 +29,15 @@ export function Button({
   type = "button",
   ...rest
 }: ButtonProps) {
-  const variantClass = `btn-${variant}`
-  const sizeClass = `btn-${size}`
   const widthClass = fullWidth ? "w-full" : ""
   const loadingClass = loading ? "loading" : ""
 
   return (
     <button
       type={type}
-      className={`btn ${variantClass} ${sizeClass} ${widthClass} ${loadingClass} ${className}`.trim()}
+      className={`btn btn-${variant} ${SIZE_CLASS[size]} ${widthClass} ${loadingClass} ${className}`.trim()}
       disabled={disabled || loading}
-      aria-busy={loading}
+      aria-busy={loading || undefined}
       {...rest}
     >
       {children}

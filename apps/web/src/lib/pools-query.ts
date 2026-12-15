@@ -26,5 +26,10 @@ export function poolsQueryOptions(limit = 50, offset = 0, filters: PoolsQueryFil
       },
     ],
     queryFn: (context: QueryFunctionContext) => listPools(limit, offset, { ...filters, signal: context.signal }),
+    // Pool stats go stale quickly. Refetch in the background twice a
+    // minute so a returning tab shows current TVL and volume without a
+    // manual refresh, while staleTime avoids refetch storms on remount.
+    staleTime: 30_000,
+    refetchInterval: 30_000,
   })
 }

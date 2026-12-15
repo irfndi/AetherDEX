@@ -29,6 +29,7 @@ describe("ScenarioTable", () => {
     render(<ScenarioTable scenarios={buildScenarios(0.3)} showFees />)
 
     expect(screen.getByText("Est. fees")).toBeDefined()
+    expect(screen.getByText(/Paper position value at each simulated price move/)).toBeDefined()
     // Out-of-range rows accrue no fees under the documented assumption.
     const feeCells = screen.getAllByText("$0")
     expect(feeCells.length).toBeGreaterThanOrEqual(2)

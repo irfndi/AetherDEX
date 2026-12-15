@@ -5,7 +5,7 @@
 
 ## Project Summary
 
-**AetherDEX** is a non-custodial **autonomous concentrated-liquidity platform** on Uniswap V4 (v3+v4 LP tooling: visual ranges, single-sided zaps, one-click rebalance, and **V4-native TP/SL** via the `AetherHook` oracle — _G2.5 contract substrate landed; keeper read path/staleness (#323) and exposure sizing (#324) remain_), **targeting the Cloudflare stack** (**pre-deployment** — deployment bindings are placeholders; the first deployment is validated on **Sepolia** in Phase 0). **Robinhood-Chain-first**, multi-chain (Ethereum + L2s). (Re-positioned from "lean spot DEX" on 2026-07-22 per the exploration plan — PR #301.)
+**AetherDEX** is a non-custodial **autonomous concentrated-liquidity platform** on Uniswap V4 (v3+v4 LP tooling: visual ranges, single-sided zaps, one-click rebalance, and **V4-native TP/SL** via the `AetherHook` oracle — _G2.5 contract substrate landed; keeper read path + staleness (#323) landed in #353; exposure sizing (#324) remains_), **targeting the Cloudflare stack** (**pre-deployment** — deployment bindings are placeholders; the first deployment is validated on **Sepolia** in Phase 0). **Robinhood-Chain-first**, multi-chain (Ethereum + L2s). (Re-positioned from "lean spot DEX" on 2026-07-22 per the exploration plan — PR #301.)
 
 - **Frontend** (`apps/web/`): Vite + React 19 + TanStack Router + Wagmi + DaisyUI
 - **Backend** (`apps/api/`): Cloudflare Workers + Hono + Effect TS + D1/R2/KV/DO
@@ -16,14 +16,14 @@
 **AUTONOMOUS CONCENTRATED-LIQUIDITY PLATFORM (Alpine-style)** — the locked direction decided 2026-07-22 (supersedes "lean spot DEX"):
 
 - **Core:** Uniswap v3 + v4 LP automation — spot swap, visual range ("mountain") selection, **single-sided deposits (zap)**, **one-click rebalance** (close → collect → re-mint), pool creation, PnL & history, real-time charts, token search, wallet connect (SIWE), slippage/MEV protection.
-- **Differentiator:** **V4-native TP/SL + auto-recenter** — _planned (Phase 2)_. `AetherHook` records a 1024-slot **observation buffer** (the substrate Alps.farm says v4 lacks), and the **Phase-0 G2.5 contract substrate has landed**: it reads the terminal spot tick via `poolManager.getSlot0` (`packages/contracts/src/hook/AetherHook.sol:209`) and accumulates the time-weighted `tickCumulative` (`AetherHook.sol:369`), covered by the G2.5 suite in `packages/contracts/test/unit/AetherHookTwap.t.sol`. Remaining keeper work is off-chain — the read path + staleness policy (#323) and exposure sizing (#324); both issues stay open. Until those land, no TP/SL/auto-recenter logic relies on it.
+- **Differentiator:** **V4-native TP/SL + auto-recenter** — _planned (Phase 2)_. `AetherHook` records a 1024-slot **observation buffer** (the substrate Alps.farm says v4 lacks), and the **Phase-0 G2.5 contract substrate has landed**: it reads the terminal spot tick via `poolManager.getSlot0` (`packages/contracts/src/hook/AetherHook.sol:209`) and accumulates the time-weighted `tickCumulative` (`AetherHook.sol:369`), covered by the G2.5 suite in `packages/contracts/test/unit/AetherHookTwap.t.sol`. The keeper read path + staleness policy (#323) has landed in #353 (freshness guard in `apps/api/src/workers/queue-handler.ts`); exposure sizing (#324) remains open. A TP/SL web panel exists (#368, gated on `VITE_TPSL_ADDRESS`); auto-recenter execution is not implemented yet (`apps/api/src/services/auto-recenter.service.ts:146`).
 - **Custody:** **Non-custodial aggregator.** Users keep their position NFTs; we build/sign txs in-browser + run an off-chain keeper + index data. **No ERC4626 vault.**
 - **Automation:** **Off-chain keeper** on Cloudflare Workers (Cron + Queues). Principle: **mutable policy off-chain, immutable safety invariants on-chain** — strategy changes never need a redeploy.
 - **Chains:** **Robinhood Chain first** (beachhead), then Ethereum + L2s.
-- **Revenue:** flat **0.1% protocol fee → treasury multisig** — the _locked rate_; made **immutable on-chain** by removing the admin `setProtocolFee` setter and redeploying the contracts (a Phase-4 contract change — until then the deployed hook's fee is owner-adjustable). **No native token for now** (zero capital outlay; token deferred).
+- **Revenue:** flat **0.1% protocol fee → treasury multisig** — the _locked rate_, already **immutable in the contract code** (`PROTOCOL_FEE_BPS = 10` constant and immutable `treasury` in `AetherRouter.sol:31,89` and `AetherV3ZapExecutor.sol:65`; no fee setter exists in the router or zap executor). Nothing is deployed yet, so the first deployment bakes these values in. **No native token for now** (zero capital outlay; token deferred).
 - **Data:** PnL/history **D1-indexed, server-side via Workers.** The schema must be **chain-qualified** (composite keys carry `chain_id`) **before a second chain is indexed** — token addresses / deterministic V4 pool-ids / tx hashes collide across chains, so multi-chain ingest needs `chain_id` in keys + filters (or a DB per chain).
-- **API contract:** typed end-to-end via **`@effect/rpc`** (shared Schema; server via the hand-rolled bridge in `apps/api/src/lib/effect-bridge.ts`, client via TanStack-Query resolver).
-- **Frontend:** full **TanStack Suite** (Router + Query via @effect/rpc + Form + Table + Virtual as needed), all at latest.
+- **API contract:** shared Effect Schema (`packages/shared/src/schema.ts`) decoded by the `decode*` helpers; the **`@effect/rpc`** contract (`packages/shared/src/rpc.ts`, one `listPools` RPC) is contract-only for now and the live transport is REST (Hono routes via the hand-rolled bridge in `apps/api/src/lib/effect-bridge.ts`). See `docs/research/next-steps.md` A1.
+- **Frontend:** full **TanStack Suite** (Router + Query over REST + Form + Table + Virtual as needed), all at latest.
 
 **DROPPED** (do NOT re-introduce):
 
@@ -57,7 +57,7 @@
 
 ### Runtime
 
-- **Bun**: canary (`bun --canary`; Bun 1.4.x canary) — `packageManager: bun@canary` selects the floating canary dist-tag (not an exact pin); record the resolved `bun --version` in tooling/scripts/VERSIONS.md. CI installs canary via `.github/actions/setup` (oven-sh/setup-bun, `bun-version: canary`).
+- **Bun**: canary (`bun --canary`; recorded pin line **1.5.x**, CI-gated in `.github/actions/setup/action.yml`) — `packageManager: bun@canary` selects the floating canary dist-tag (not an exact pin); record the resolved `bun --version` in tooling/scripts/VERSIONS.md. CI installs canary via `.github/actions/setup` (oven-sh/setup-bun, `bun-version: canary`). Local loops accept bun >=1.4.0 (`engines`); PATH may resolve `bun` to a shim that rejects `bun@canary`, so prefer the real binary (`~/.bun/bin/bun`) — see `docs/runbooks/agent-golden-path.md`.
 - **TypeScript** (**installed**): **7.0.2 stable (native Go compiler — 8–12× faster builds)** via the standard `typescript@^7.0.2` package (`tsc`). The pre-migration `typescript@7.0.1-rc` + `@typescript/native-preview`/`tsgo` toolchain is superseded and not installed; nightlies ship as `typescript@next`.
 - **TS 7 config rules**: `rootDir` defaults to `./` (set explicitly per workspace), `types` defaults to `[]` (list needed `@types` explicitly), `baseUrl` removed (relative `paths`), `esModuleInterop`/`allowSyntheticDefaultImports` must stay `true`.
 - **Node**: 24+
@@ -67,13 +67,12 @@
 - Vite + React 19
 - **TanStack Suite (leverage the full suite at latest — not just Query):**
   - **TanStack Router** — file-based, type-safe routing (in use).
-  - **TanStack Query** — server state, fed by the **`@effect/rpc` TanStack-Query client resolver** (typed end-to-end API contract with the Workers backend).
+  - **TanStack Query** — server state over the REST API (the `@effect/rpc` contract in `packages/shared/src/rpc.ts` is contract-only for now; responses decode via the shared-schema `decode*` helpers).
   - **TanStack Form** — swap / range / TP-SL / slippage forms + validation (adopt where the UI needs it).
   - **TanStack Table** — pools, positions, PnL/history tables (sort/filter/paginate).
   - **TanStack Virtual** — virtualize long pool/transaction lists.
-- Wagmi v3 + Viem v2 + Reown AppKit (multi-wallet UI)
+- Wagmi v3 + Viem v2 (plain wagmi config in `apps/web/src/wagmi.tsx`: injected connector, plus WalletConnect only when `VITE_REOWN_PROJECT_ID` is set; no AppKit dependency)
 - DaisyUI 5 (**Tailwind 4**) — theme: `aetherdex` (dark) + `light`
-- Framer Motion (animations)
 - Lucide icons
 - Vitest + Playwright for tests
 - Biome for lint/format
@@ -82,15 +81,15 @@
 ### Backend (`apps/api/`)
 
 - Cloudflare Workers (compatibility_date: 2026-06-29)
-- Hono 4 (HTTP routing) + **Effect TS v4 GA (`4.2.1`, deliberate single-version pin)** — business logic, DI via `Layer`, typed errors (`Data.TaggedError`), structured concurrency
+- Hono 5 (`^5.0.2` in `apps/api/package.json`) + **Effect TS v4 GA (`4.2.1`, deliberate single-version pin)** — business logic, DI via `Layer`, typed errors (`Data.TaggedError`), structured concurrency
 - **Effect v4 rules**: single shared version across all `@effect/*` (`effect@4.2.1` + `@effect/sql-d1@4.2.1` + `@effect/vitest@4.2.1`, …); `@effect/platform`/`@effect/rpc` consolidated into core `effect`; `Effect.Service` → `Context.Service` with explicit `Layer.effect(this, this.make)`; `Effect.catchAll` → `Effect.catch`; Yieldables need `.asEffect()`; `sql`/`rpc` imports are `effect/sql` / `effect/rpc` (GA dropped the `effect/unstable/*` segment).
 - @effect/sql-d1 (D1 queries)
 - Hand-rolled Hono+Effect bridge in `apps/api/src/lib/effect-bridge.ts` (`runEffect` runs fully-provided Effect programs; the npm package `@hono/effect` does not exist — registry 404, see `effect-bridge.ts:4-8`) — **all HTTP routes go through Effect services** (no raw `c.env.DB.prepare()`)
-- **@effect/rpc** — typed end-to-end API contract (shared Schema; server handlers via `apps/api/src/lib/effect-bridge.ts`, TanStack-Query client resolver)
+- **@effect/rpc** — contract-only for now (`packages/shared/src/rpc.ts`: one `listPools` RPC, no server/client wired). Live transport is REST: Hono routes run Effect services via `apps/api/src/lib/effect-bridge.ts`, and the web decodes responses with the shared-schema `decode*` helpers.
 - SIWE (Sign-In with Ethereum) for auth — unscoped `siwe@^3.0.0` is frozen at 3.0.0 (`apps/api/package.json`); scoped `@signinwithethereum/siwe` (ERC-1271 `verify`) is the upgrade path, tracked in `docs/lib-audit-api-hono-siwe.md` action 2
 - Viem + **@uniswap/v3-sdk / @uniswap/v4-sdk** for on-chain reads + correct CL tick math (quotes/zaps/rebalance)
 - **Off-chain keeper** (Cron + Queues) for TP/SL + auto-recenter — mutable policy off-chain
-- @cloudflare/vitest-pool-workers for tests
+- @cloudflare/vitest-plugin (`cloudflareTest` in `apps/api/vitest.config.ts`) for tests; the api suite runs with `isolate: false` and `test/setup.ts` wipes D1/KV/R2/DO state before each file (see the comment at `vitest.config.ts:50-57`)
 - Biome for lint/format
 
 ### Smart Contracts (`packages/contracts/`)
@@ -141,13 +140,30 @@
 ### Root
 
 ```bash
-bun install              # Install workspace deps
-bun run typecheck        # tsc --noEmit (TypeScript 7 native compiler)
-bun run lint             # biome check .
-bun run format           # biome format --write .
-bun run test             # vitest run (all workspaces)
+bun install              # Install workspace deps (or: bun run bootstrap, see below)
+bun run bootstrap        # toolchain + submodule + install + route-tree codegen check/fix
+bun run env:check        # verify-only version of bootstrap (changes nothing)
+bun run stack:dev        # apply local D1 migrations, then web :3000 + api :8080
+bun run check:fast       # root+shared+web typecheck + biome (api typecheck excluded)
+bun run test:fast        # shared + web vitest suites (api suite excluded)
+bun run verify           # full typecheck + lint (CI quality gate minus check:static, currently red on main)
+bun run typecheck        # tsc --noEmit (TypeScript 7 native compiler), all workspaces
+bun run lint             # biome check --error-on-warnings .
+bun run format           # biome format . (check only at root; format:fix writes)
+bun run test             # vitest run (all workspaces) + forge test
 bun run test:coverage    # Coverage for all workspaces
 ```
+
+Scoped loops: run the workspace typecheck for the workspace you touched
+(`bun run --filter @aetherdex/web typecheck` runs `tsr generate` first;
+`bun run --filter @aetherdex/api typecheck` runs `wrangler types` first and
+rewrites `apps/api/worker-configuration.d.ts`, so check that diff before
+committing) and single test files from the workspace directory, for example
+`cd apps/api && ./node_modules/.bin/vitest run test/<file>.test.ts`. The full path, the
+seeded-local-stack caveats, and the PATH-shim caveat are in
+`docs/runbooks/agent-golden-path.md`. Robinhood Chain (4663) config: set
+`CHAIN_ID=4663` / `SUPPORTED_CHAIN_IDS` and `ROBINHOOD_RPC_URL` per
+`.env.example` and `docs/runbooks/robinhood-chain.md`.
 
 ### Frontend (`apps/web/`)
 
@@ -162,8 +178,8 @@ bun run web:deploy       # wrangler pages deploy
 ```bash
 bun run api:dev          # wrangler dev (port 8080)
 bun run api:deploy       # wrangler deploy
-bun run api:deploy:staging
-bun run api:deploy:production
+bun run --filter @aetherdex/api deploy:staging     # staging env (no root alias)
+bun run --filter @aetherdex/api deploy:production  # production env (no root alias)
 ```
 
 ### Contracts (`packages/contracts/`)
@@ -247,7 +263,7 @@ bun run contracts:deploy:sepolia
 - Users keep their Uniswap position NFTs; we never hold funds → smallest audit surface + strongest trust (matches Alps.farm's production model).
 - No ERC4626 share/NAV accounting, no custody risk, no vault math → far simpler than the custodial-vault approach.
 - **Mutable policy off-chain (Workers Cron/Queue), immutable safety invariants on-chain (contracts):** strategy changes iterate without a redeploy; fund-safety (owner-only proceeds, slippage caps, TWAP-guarded triggers) lives in audited, immutable contracts.
-- The `AetherHook` **TWAP oracle is the v4 differentiator**: its G2.5 contract substrate has landed (terminal spot tick time-weighted on-chain, `AetherHook.sol:209,369`); the keeper read path/staleness (#323) and exposure sizing (#324) are the remaining off-chain work before any TP/SL/auto-recenter trigger relies on it — exactly the substrate Alps.farm says v4 lacks.
+- The `AetherHook` **TWAP oracle is the v4 differentiator**: its G2.5 contract substrate has landed (terminal spot tick time-weighted on-chain, `AetherHook.sol:209,369`) and the keeper read path + staleness guard (#323) landed in #353; exposure sizing (#324) is the remaining off-chain work. Auto-recenter execution is still not implemented. This is exactly the substrate Alps.farm says v4 lacks.
 
 ### Why Robinhood-Chain-first, then Ethereum + L2s?
 
@@ -289,7 +305,7 @@ bun run contracts:deploy:sepolia
 
 - T1: Nuclear reset (preserve contracts as `.archive-contracts-2026/`, wipe rest)
 - T2: Monorepo scaffold (apps/web, apps/api, packages/contracts, root tooling)
-- T3: Install deps (Bun 1.4.0-canary, TS 7.0.1-rc, tsgo, Biome 1.9.4, Vitest 4.1.9) — historical snapshot; current toolchain versions are in root package.json / bun.lock (TS ^7.0.2, Biome ^2.5.5, Vitest ^4.1.10)
+- T3: Install deps (Bun 1.4.0-canary, TS 7.0.1-rc, tsgo, Biome 1.9.4, Vitest 4.1.9) — historical snapshot; current toolchain versions are in root package.json / bun.lock (TS ^7.0.2, Biome ^2.6.11, Vitest ^5.1.2)
 - T4: CI/CD (GitHub Actions: contracts, backend, frontend, ci-status + CodeQL + Dependabot)
 
 ### In Progress (Wave 2)
@@ -373,7 +389,7 @@ bun run contracts:deploy:sepolia
 > CI hardening (Slither/Echidna gates in `ci-status`) is **live on `main`** — see CI/CD above and `docs/runbooks/ci-gates-and-hermetic-builds.md`. Items marked **(target)** below are remaining phased work (Phase 3 MEV / rate-limit / circuit-breaker).
 
 - Test coverage >90% for contracts (Slither gated in CI + Echidna in `ci-status` — live; see CI/CD above)
-- Test coverage >70% for backend (Vitest with @cloudflare/vitest-pool-workers)
+- Test coverage >70% for backend (Vitest with @cloudflare/vitest-plugin)
 - Test coverage >70% for frontend (Vitest + Playwright)
 - SIWE auth (Sign-In with Ethereum), no passwords — unscoped `siwe@3.0.0` frozen; scoped `@signinwithethereum/siwe` ERC-1271 verify is the upgrade path (`docs/lib-audit-api-hono-siwe.md` action 2)
 - Nonce in Workers KV with 5-minute TTL

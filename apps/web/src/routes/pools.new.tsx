@@ -1,4 +1,4 @@
-import { createFileRoute } from "@tanstack/react-router"
+import { createFileRoute, Link } from "@tanstack/react-router"
 import { useState } from "react"
 import { getAddress, isAddress } from "viem"
 import { useAccount } from "wagmi"
@@ -188,12 +188,28 @@ function NewPoolPage() {
   const displayError = (field: keyof PoolCreationFormValues | "pair") =>
     submitted ? validation.errors[field] : undefined
 
+  const feePercentHint = (() => {
+    const raw = values.fee.trim()
+    if (/^\d+$/.test(raw)) {
+      const fee = Number(raw)
+      if (Number.isSafeInteger(fee) && fee > 0 && fee <= MAX_V4_FEE) {
+        return `${raw} means a ${(fee / 10_000).toFixed(2)}% pool fee, paid by swappers to liquidity providers.`
+      }
+    }
+    return "Enter the fee in hundredths of a bip, for example 3000 for a 0.30% pool fee."
+  })()
+
   return (
     <div className="mx-auto min-w-0 max-w-3xl py-8">
       <PageHeader
         title="Create a new pool"
         eyebrow="Pool creation"
-        description="Define the pool key and opening price. Submission is gated by fresh form validation and an explicit execution-time price re-check acknowledgement."
+        description="Choose the token pair, the pool fee, and the opening price. Nothing is submitted from this page yet: the review step below explains why."
+        actions={
+          <Link to="/pools" search={{ sortBy: "tvl", filterToken: "" }} className="btn btn-ghost min-h-11">
+            Back to pools
+          </Link>
+        }
       />
 
       <Card>
@@ -218,8 +234,12 @@ function NewPoolPage() {
                 onChange={(e) => update("token1", e.target.value)}
               />
             </div>
-            {displayError("pair") ? <p className="mt-2 text-sm text-error">{displayError("pair")}</p> : null}
-            <p className="mt-2 text-xs text-base-content/60">
+            {displayError("pair") ? (
+              <p className="mt-2 text-sm text-error" role="alert">
+                {displayError("pair")}
+              </p>
+            ) : null}
+            <p className="mt-2 text-xs text-base-content/70">
               Addresses are normalized to checksum form and must be sorted token0 &lt; token1.
             </p>
           </section>
@@ -229,7 +249,8 @@ function NewPoolPage() {
             <div className="grid gap-4 md:grid-cols-2">
               <Input
                 id="fee"
-                label="Fee (hundredths of a bip)"
+                label="Pool fee"
+                hint={feePercentHint}
                 inputMode="numeric"
                 placeholder="3000"
                 value={values.fee}
@@ -239,6 +260,7 @@ function NewPoolPage() {
               <Input
                 id="tick-spacing"
                 label="Tick spacing"
+                hint="Gap between usable ticks in this pool, for example 60."
                 inputMode="numeric"
                 placeholder="60"
                 value={values.tickSpacing}
@@ -249,7 +271,8 @@ function NewPoolPage() {
             <div className="join join-vertical mt-4 w-full sm:join-horizontal">
               <button
                 type="button"
-                className={`join-item btn btn-sm ${values.priceInput.kind === "price" ? "btn-primary" : "btn-ghost"}`}
+                aria-pressed={values.priceInput.kind === "price"}
+                className={`join-item btn btn-sm min-h-11 ${values.priceInput.kind === "price" ? "btn-primary" : "btn-ghost"}`}
                 onClick={() =>
                   setValues((current) => ({
                     ...current,
@@ -261,7 +284,8 @@ function NewPoolPage() {
               </button>
               <button
                 type="button"
-                className={`join-item btn btn-sm ${values.priceInput.kind === "sqrtPriceX96" ? "btn-primary" : "btn-ghost"}`}
+                aria-pressed={values.priceInput.kind === "sqrtPriceX96"}
+                className={`join-item btn btn-sm min-h-11 ${values.priceInput.kind === "sqrtPriceX96" ? "btn-primary" : "btn-ghost"}`}
                 onClick={() =>
                   setValues((current) => ({
                     ...current,
@@ -292,65 +316,73 @@ function NewPoolPage() {
               <span className="text-sm font-medium">Protocol fee on this transaction</span>
               <span className="badge badge-success badge-outline badge-sm">Free</span>
             </div>
-            <p className="mt-2 text-xs text-base-content/60">
+            <p className="mt-2 text-xs leading-relaxed text-base-content/70">
               Pool creation pulls no tokens, so the immutable {PROTOCOL_FEE_PERCENT_LABEL} entry fee does not apply
               here. That fee is charged on the opening liquidity deposit when it is routed through the AetherDEX router.
               Swaps, rebalance, and TP/SL execution remain protocol-fee-free.
             </p>
           </section>
 
-          <Input
-            id="deadline"
-            label="Transaction deadline"
-            type="datetime-local"
-            value={values.deadline}
-            {...inputError(displayError("deadline"))}
-            onChange={(e) => update("deadline", e.target.value)}
-          />
+          <section>
+            <CardTitle className="mb-4 text-lg">Review before preparing</CardTitle>
+            <div className="grid gap-4">
+              <Input
+                id="deadline"
+                label="Transaction deadline"
+                hint="How long the prepared transaction stays valid."
+                type="datetime-local"
+                value={values.deadline}
+                {...inputError(displayError("deadline"))}
+                onChange={(e) => update("deadline", e.target.value)}
+              />
 
-          <div className="alert alert-warning min-w-0 items-start text-sm">
-            <div className="min-w-0">
-              <p className="font-semibold">Execution-time price re-check required</p>
-              <p>
-                This acknowledgement is required, but the current UI does not read a live oracle. A deployed factory or
-                API price guard must be added before production submission is enabled.
-              </p>
+              <div className="alert alert-warning min-w-0 items-start text-sm">
+                <div className="min-w-0">
+                  <p className="font-semibold">Execution-time price re-check required</p>
+                  <p>
+                    This acknowledgement is required, but the current UI does not read a live oracle. A deployed factory
+                    or API price guard must be added before production submission is enabled.
+                  </p>
+                </div>
+              </div>
+              <label className="label min-w-0 cursor-pointer justify-start gap-3">
+                <input
+                  type="checkbox"
+                  className="checkbox flex-none checkbox-primary"
+                  checked={recheckAcknowledged}
+                  onChange={(e) => setRecheckAcknowledged(e.target.checked)}
+                />
+                <span className="min-w-0 max-w-full whitespace-normal break-words">
+                  I understand the price will be checked again at execution time.
+                </span>
+              </label>
+
+              {!config ? (
+                <p className="text-sm text-base-content/80">
+                  Pool factory deployment is not configured for this environment. Preparing an intent stays local to
+                  this page.
+                </p>
+              ) : null}
+              {config ? (
+                <p className="text-sm text-base-content/80">
+                  Factory address detected, but the live price guard is not configured. No transaction will be
+                  submitted.
+                </p>
+              ) : null}
+              {!isConnected ? (
+                <p className="text-sm text-base-content/80">Connect a wallet to prepare a protected transaction.</p>
+              ) : null}
+              {intentPrepared ? (
+                <p className="alert alert-warning text-sm" role="status">
+                  Pool creation intent prepared locally. No transaction was submitted because the live price guard is
+                  not configured.
+                </p>
+              ) : null}
+              <Button type="button" fullWidth disabled={!canPrepare} onClick={submit}>
+                Prepare pool creation intent
+              </Button>
             </div>
-          </div>
-          <label className="label min-w-0 cursor-pointer justify-start gap-3">
-            <input
-              type="checkbox"
-              className="checkbox flex-none checkbox-primary"
-              checked={recheckAcknowledged}
-              onChange={(e) => setRecheckAcknowledged(e.target.checked)}
-            />
-            <span className="min-w-0 max-w-full whitespace-normal break-words">
-              I understand the price will be checked again at execution time.
-            </span>
-          </label>
-
-          {!config ? (
-            <p className="text-sm text-warning">
-              Pool factory deployment is not configured for this environment. Intent preparation remains local.
-            </p>
-          ) : null}
-          {config ? (
-            <p className="text-sm text-warning">
-              Factory address detected, but the live price guard is not configured. No transaction will be submitted.
-            </p>
-          ) : null}
-          {!isConnected ? (
-            <p className="text-sm text-base-content/60">Connect a wallet to prepare a protected transaction.</p>
-          ) : null}
-          {intentPrepared ? (
-            <p className="alert alert-warning text-sm" role="status">
-              Pool creation intent prepared locally. No transaction was submitted because the live price guard is not
-              configured.
-            </p>
-          ) : null}
-          <Button type="button" fullWidth disabled={!canPrepare} onClick={submit}>
-            Prepare pool creation intent
-          </Button>
+          </section>
         </CardBody>
       </Card>
     </div>

@@ -1,5 +1,15 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { cancelTpSlOrderApi, fetchPoolForTpSl, listTpSlOrdersByUser, registerTpSlOrder } from "../../src/lib/tp-sl-api"
+import {
+  cancelTpSlOrderApi,
+  createAutoRecenterPolicy,
+  deleteAutoRecenterPolicy,
+  fetchPoolForTpSl,
+  fetchUserPositionsForPolicy,
+  listAutoRecenterPolicies,
+  listTpSlOrdersByUser,
+  registerTpSlOrder,
+  updateAutoRecenterPolicy,
+} from "../../src/lib/tp-sl-api"
 
 const ADDRESS = "0x1111111111111111111111111111111111111111"
 const POOL_ID = `0x${"cd".repeat(32)}`
@@ -147,5 +157,120 @@ describe("fetchPoolForTpSl", () => {
       vi.fn(async () => new Response(JSON.stringify({ pool: { poolId: POOL_ID } }), { status: 200 })),
     )
     await expect(fetchPoolForTpSl(POOL_ID)).rejects.toThrow()
+  })
+})
+
+const policyFixture = {
+  id: 5,
+  userAddress: ADDRESS,
+  positionId: "7",
+  poolId: POOL_ID,
+  policyType: "auto_recenter",
+  isActive: true,
+  lastRebalanceAt: null,
+  rebalanceCount: 0,
+  minDriftBps: 500,
+  cooldownSeconds: 3600,
+  createdAt: 1_700_000_000_000,
+  chainId: 11155111,
+}
+
+describe("auto-recenter policy client", () => {
+  it("lists policies with the SIWE bearer token and an optional position filter", async () => {
+    const fetchMock = vi.fn(
+      async () => new Response(JSON.stringify({ policies: [policyFixture], count: 1 }), { status: 200 }),
+    )
+    vi.stubGlobal("fetch", fetchMock)
+    const policies = await listAutoRecenterPolicies("token-123", "7")
+    expect(policies).toHaveLength(1)
+    expect(policies[0]?.positionId).toBe("7")
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
+    expect(url).toContain("/tp-sl/policies?positionId=7")
+    expect((init.headers as Record<string, string>).Authorization).toBe("Bearer token-123")
+  })
+
+  it("creates a policy by POSTing positionId/poolId/bounds (never a client chainId)", async () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ policy: policyFixture }), { status: 201 }))
+    vi.stubGlobal("fetch", fetchMock)
+    const policy = await createAutoRecenterPolicy("token-123", {
+      positionId: "7",
+      poolId: POOL_ID,
+      minDriftBps: 250,
+      cooldownSeconds: 600,
+    })
+    expect(policy.id).toBe(5)
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
+    expect(url).toContain("/tp-sl/policies")
+    expect(init.method).toBe("POST")
+    const body = JSON.parse(String(init.body)) as Record<string, unknown>
+    expect(body).toEqual({ positionId: "7", poolId: POOL_ID, minDriftBps: 250, cooldownSeconds: 600 })
+    expect(body).not.toHaveProperty("chainId")
+  })
+
+  it("patches bounds/toggle and deletes by id, surfacing API error messages", async () => {
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) =>
+      init?.method === "DELETE"
+        ? new Response(JSON.stringify({ ok: true }), { status: 200 })
+        : new Response(JSON.stringify({ policy: { ...policyFixture, isActive: false } }), { status: 200 }),
+    )
+    vi.stubGlobal("fetch", fetchMock as unknown as typeof fetch)
+
+    const updated = await updateAutoRecenterPolicy("token-123", 5, { isActive: false })
+    expect(updated.isActive).toBe(false)
+    const [patchUrl, patchInit] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
+    expect(patchUrl).toContain("/tp-sl/policies/5")
+    expect(patchInit.method).toBe("PATCH")
+    expect(JSON.parse(String(patchInit.body))).toEqual({ isActive: false })
+
+    await expect(deleteAutoRecenterPolicy("token-123", 5)).resolves.toBeUndefined()
+    const [deleteUrl, deleteInit] = fetchMock.mock.calls[1] as unknown as [string, RequestInit]
+    expect(deleteUrl).toContain("/tp-sl/policies/5")
+    expect(deleteInit.method).toBe("DELETE")
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(JSON.stringify({ error: "Policy not found for this wallet on this chain" }), { status: 404 }),
+      ),
+    )
+    await expect(deleteAutoRecenterPolicy("token-123", 5)).rejects.toThrow(
+      "Policy not found for this wallet on this chain",
+    )
+  })
+
+  it("refuses to call the policy API without a session token and rejects malformed payloads", async () => {
+    const fetchMock = vi.fn(async () => new Response("{}", { status: 200 }))
+    vi.stubGlobal("fetch", fetchMock)
+    await expect(listAutoRecenterPolicies("", "7")).rejects.toThrow(/sign in/i)
+    await expect(deleteAutoRecenterPolicy("", 5)).rejects.toThrow(/sign in/i)
+    expect(fetchMock).not.toHaveBeenCalled()
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(JSON.stringify({ policies: [{ id: "x" }], count: 1 }), { status: 200 })),
+    )
+    await expect(listAutoRecenterPolicies("token-123")).rejects.toThrow()
+  })
+
+  it("decodes indexed positions for policy attachment", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({
+              positions: [
+                { id: 7, poolId: POOL_ID, tickSpacing: 60, tickLower: -100, tickUpper: 100, liquidity: "1000" },
+              ],
+              count: 1,
+            }),
+            { status: 200 },
+          ),
+      ),
+    )
+    const positions = await fetchUserPositionsForPolicy(ADDRESS)
+    expect(positions).toHaveLength(1)
+    expect(positions[0]?.id).toBe(7)
   })
 })

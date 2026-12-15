@@ -22,9 +22,28 @@ const mockStorage = {
   key: (index: number) => [...store.keys()][index] ?? null,
 }
 
+function stubPrefersLight(matches: boolean) {
+  vi.stubGlobal(
+    "matchMedia",
+    vi.fn().mockReturnValue({
+      matches,
+      media: "(prefers-color-scheme: light)",
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }),
+  )
+}
+
 describe("ThemeToggle", () => {
   beforeEach(() => {
     vi.stubGlobal("localStorage", mockStorage)
+    // The toggle follows the OS preference when nothing is stored, so
+    // pin it to dark unless a test says otherwise.
+    stubPrefersLight(false)
     mockStorage.clear()
     document.documentElement.setAttribute("data-theme", "aetherdex")
   })
@@ -37,7 +56,7 @@ describe("ThemeToggle", () => {
   it("toggles from aetherdex to light", async () => {
     const user = userEvent.setup()
     render(<ThemeToggle />)
-    await user.click(screen.getByRole("button", { name: /toggle theme/i }))
+    await user.click(screen.getByRole("button", { name: /switch to (light|dark) theme/i }))
     expect(document.documentElement.getAttribute("data-theme")).toBe("light")
   })
 
@@ -45,19 +64,25 @@ describe("ThemeToggle", () => {
     const user = userEvent.setup()
     mockStorage.setItem("aetherdex-theme", "light")
     render(<ThemeToggle />)
-    await user.click(screen.getByRole("button", { name: /toggle theme/i }))
+    await user.click(screen.getByRole("button", { name: /switch to (light|dark) theme/i }))
     expect(document.documentElement.getAttribute("data-theme")).toBe("aetherdex")
   })
 
   it("persists theme to localStorage", async () => {
     const user = userEvent.setup()
     render(<ThemeToggle />)
-    await user.click(screen.getByRole("button", { name: /toggle theme/i }))
+    await user.click(screen.getByRole("button", { name: /switch to (light|dark) theme/i }))
     expect(mockStorage.getItem("aetherdex-theme")).toBe("light")
   })
 
   it("reads initial theme from localStorage", () => {
     mockStorage.setItem("aetherdex-theme", "light")
+    render(<ThemeToggle />)
+    expect(document.documentElement.getAttribute("data-theme")).toBe("light")
+  })
+
+  it("follows the OS light preference when nothing is stored", () => {
+    stubPrefersLight(true)
     render(<ThemeToggle />)
     expect(document.documentElement.getAttribute("data-theme")).toBe("light")
   })
@@ -100,7 +125,7 @@ describe("ThemeToggle", () => {
     })
     const user = userEvent.setup()
     render(<ThemeToggle />)
-    await user.click(screen.getByRole("button", { name: /toggle theme/i }))
+    await user.click(screen.getByRole("button", { name: /switch to (light|dark) theme/i }))
     expect(document.documentElement.getAttribute("data-theme")).toBe("light")
   })
 })

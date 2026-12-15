@@ -47,9 +47,9 @@ const renderWithRouter = (ui: ReactElement) => {
 }
 
 describe("PoolsResults", () => {
-  it("shows a loading spinner while pending", () => {
-    const { container } = render(<PoolsResults {...defaults} isPending />)
-    expect(container.querySelector(".loading-spinner")).not.toBeNull()
+  it("announces loading while pending without flashing empty or error states", () => {
+    render(<PoolsResults {...defaults} isPending />)
+    expect(screen.getByRole("status")).toHaveTextContent("Loading pools")
     expect(screen.queryByText("No pools found.")).toBeNull()
     expect(screen.queryByText("Failed to load pools.")).toBeNull()
   })
@@ -74,9 +74,22 @@ describe("PoolsResults", () => {
     expect(screen.queryByText("Failed to load pools.")).toBeNull()
   })
 
+  it("names the active filter and offers to clear it in the filtered empty state", async () => {
+    const user = userEvent.setup()
+    const onClearFilter = vi.fn()
+    render(<PoolsResults {...defaults} filterToken="WETH" onClearFilter={onClearFilter} />)
+    expect(screen.getByText(/Nothing matches "WETH"/)).toBeDefined()
+    await user.click(screen.getByRole("button", { name: "Clear filter" }))
+    expect(onClearFilter).toHaveBeenCalledTimes(1)
+  })
+
   it("renders pool cards when pools loaded successfully", () => {
     renderWithRouter(<PoolsResults {...defaults} pools={[pool]} />)
+    // The percentage is labeled as the pool fee so it cannot be read as
+    // the 0.1% AetherDEX protocol entry fee.
     expect(screen.getByText("0.30%")).toBeDefined()
+    expect(screen.getByText(/Pool fee/)).toBeDefined()
     expect(screen.getByText("$1.50M")).toBeDefined()
+    expect(screen.getByText("1 pool")).toBeDefined()
   })
 })

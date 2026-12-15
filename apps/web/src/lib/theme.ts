@@ -30,9 +30,27 @@ export function persistTheme(theme: Theme): void {
 }
 
 /**
- * Apply the stored theme to <html data-theme>. Called at module evaluation in
- * main.tsx, before React mounts, to prevent a flash of the default theme.
+ * The theme to show before the user has chosen one: their stored choice if
+ * any, otherwise their operating system preference, otherwise the brand
+ * dark theme. Both themes are fully styled, so either default is safe.
+ */
+export function resolveTheme(): Theme {
+  const stored = getStoredTheme()
+  if (stored) return stored
+  try {
+    if (typeof window !== "undefined" && window.matchMedia("(prefers-color-scheme: light)").matches) {
+      return "light"
+    }
+  } catch {
+    // no media query support — fall through to the brand default
+  }
+  return "aetherdex"
+}
+
+/**
+ * Apply the resolved theme to <html data-theme>. Called at module evaluation in
+ * main.tsx, before React mounts, to prevent a flash of the wrong theme.
  */
 export function applyStoredTheme(): void {
-  document.documentElement.setAttribute("data-theme", getStoredTheme() ?? "aetherdex")
+  document.documentElement.setAttribute("data-theme", resolveTheme())
 }

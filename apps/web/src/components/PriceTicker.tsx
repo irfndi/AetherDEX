@@ -111,31 +111,45 @@ export function PriceTicker({
 
   if (error && !data) {
     return (
-      <div className={`flex items-center gap-2 ${className}`.trim()}>
-        <span className="loading loading-spinner loading-sm" />
+      <div className={`flex flex-wrap items-center gap-2 ${className}`.trim()}>
+        <span className="loading loading-spinner loading-sm" aria-hidden="true" />
         <span className="text-sm text-error">Connection failed</span>
+        <span className="text-xs text-base-content/60">No live price right now. The chart below may still load.</span>
       </div>
     )
   }
 
+  const statusText = data
+    ? isConnected
+      ? "Live"
+      : "Last received price"
+    : isConnected
+      ? "Waiting for price"
+      : "Connecting"
+
   return (
-    <div className={`flex items-center gap-3 ${className}`.trim()}>
+    <div className={`flex flex-wrap items-center gap-3 ${className}`.trim()}>
       <div className="flex items-center gap-1.5">
-        <span className={`inline-block size-2 rounded-full ${isConnected ? "bg-success" : "bg-warning"}`} />
-        <span className="text-sm font-semibold tabular-nums text-base-content">
+        <span
+          className={`inline-block size-2 rounded-full ${isConnected ? "bg-success" : "bg-warning"}`}
+          aria-hidden="true"
+        />
+        <span className="text-sm font-semibold tabular-nums text-base-content" aria-live="polite">
           {data ? formatPrice(data.price) : "—"}
         </span>
+        <span className="text-xs text-base-content/60">{statusText}</span>
       </div>
 
       {typeof data?.change24h === "number" && (
         <span className={`flex items-center gap-1 text-xs font-medium ${trendColor}`}>
-          <TrendIcon size={14} />
+          <TrendIcon size={14} aria-hidden="true" />
           {formatPercent(data.change24h)}
+          <span className="sr-only">24 hour change</span>
         </span>
       )}
 
       {showVolume && typeof data?.volume24h === "number" && (
-        <span className="text-xs text-base-content/50">Vol {formatVolume(data.volume24h)}</span>
+        <span className="text-xs text-base-content/60">Vol {formatVolume(data.volume24h)}</span>
       )}
     </div>
   )

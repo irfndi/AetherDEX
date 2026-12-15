@@ -79,6 +79,36 @@ positions.get("/users/:address/positions", async (c) => {
 })
 
 /**
+ * GET /api/v1/users/:address/profitability
+ * Public, chain-qualified profitability inputs for a wallet's active
+ * positions (0012 retained data). NULL 0012 fields are reported as data
+ * gaps, never estimated. Bounded by `limit` (1..200, default 100); the
+ * portfolio aggregate covers only the returned bounded set.
+ */
+positions.get("/users/:address/profitability", async (c) => {
+  const address = c.req.param("address")
+  if (!/^0x[a-fA-F0-9]{40}$/.test(address)) {
+    return c.json({ error: "Invalid address" }, 400)
+  }
+  const requestedLimit = parseNonNegativeInteger(c.req.query("limit") ?? "100")
+  if (requestedLimit === null || requestedLimit < 1 || requestedLimit > 200) {
+    return c.json({ error: "limit must be an integer from 1 to 200" }, 400)
+  }
+  const chainId = parseChainId(c.env.CHAIN_ID)
+  if (chainId === null) return c.json({ error: "Invalid chain configuration" }, 500)
+  try {
+    const program = Effect.gen(function* () {
+      const positionService = yield* PositionService
+      return yield* positionService.getProfitabilityByUser(address, chainId, requestedLimit)
+    })
+    const profitability = await runEffect(program.pipe(Effect.provide(positionLayer(c.env.DB))))
+    return c.json(profitability)
+  } catch {
+    return c.json({ error: "Unable to load profitability" }, 500)
+  }
+})
+
+/**
  * POST /api/v1/positions
  * Record a new LP position (requires auth — user records their own position)
  */
