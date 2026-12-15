@@ -21,9 +21,13 @@ vi.mock("wagmi", () => ({
 const FUTURE_MS = Date.now() + 24 * 60 * 60 * 1000
 const PAST_MS = Date.now() - 1000
 
-const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = String(input)
   if (url.includes("/auth/nonce")) {
+    // Server defines POST-only for /auth/nonce; any other method must fail like the live route.
+    if (init?.method !== "POST") {
+      return new Response("not found", { status: 404 })
+    }
     return new Response(JSON.stringify({ nonce: "nonce-123" }), { status: 200 })
   }
   if (url.includes("/auth/verify")) {
@@ -63,6 +67,10 @@ describe("useSiweAuth", () => {
     })
 
     expect(result.current.isAuthenticated).toBe(true)
+    expect(fetchMock).toHaveBeenCalledWith(
+      expect.stringContaining("/auth/nonce"),
+      expect.objectContaining({ method: "POST" }),
+    )
     expect(sessionStorage.getItem("aetherdex-auth-token")).toBe("tok-123")
     expect(sessionStorage.getItem("aetherdex-auth-expires-at")).toBe(String(FUTURE_MS))
   })
