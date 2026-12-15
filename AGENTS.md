@@ -146,7 +146,7 @@ bun run env:check        # verify-only version of bootstrap (changes nothing)
 bun run stack:dev        # apply local D1 migrations, then web :3000 + api :8080
 bun run check:fast       # root+shared+web typecheck + biome (api typecheck excluded)
 bun run test:fast        # shared + web vitest suites (api suite excluded)
-bun run verify           # full typecheck + lint (CI quality gate minus check:static, currently red on main)
+bun run verify           # full typecheck + lint + check:static (CI quality gate)
 bun run typecheck        # tsc --noEmit (TypeScript 7 native compiler), all workspaces
 bun run lint             # biome check --error-on-warnings .
 bun run format           # biome format . (check only at root; format:fix writes)

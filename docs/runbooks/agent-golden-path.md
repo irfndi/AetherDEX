@@ -144,17 +144,16 @@ Notes:
 ## 5. Full gate (before opening or updating a PR)
 
 ```bash
-bun run verify        # bun run typecheck && bun run lint (all workspaces)
+bun run verify        # bun run typecheck && bun run lint && bun run check:static (all workspaces)
 bun run test          # all vitest projects + forge test (needs submodules + forge)
 bun run check:static  # boundaries / illegal states / dead exports, baseline-gated
 bun run contracts:test
 ```
 
-Known pre-existing failure: at base `dd5bdaf6b`, `bun run check:static`
-fails on an untouched tree (66 findings beyond its baseline, measured
-2026-12-15). That is why `verify` is typecheck + lint only. Re-run
-`check:static` yourself before relying on this note either way; if it is
-green by then, restore it to your pre-PR gate and update this doc.
+`check:static` runs a ratchet baseline (`tooling/static-analysis/baseline.json`).
+When you intentionally add exports or violate a counted rule, refresh it with
+`node tooling/static-analysis/check.mjs --mode all --update-baseline` in the
+same PR and mention it in the PR body — never widen a rule silently.
 
 ## 6. CI gates, and what green means
 
@@ -167,8 +166,9 @@ consequences:
   untouched workspaces). Green there means "nothing broke", not "tested".
 - Bot/app checks (Socket, GitGuardian, review bots, CodeQL) are visible on
   the PR but are not in `ci-status`; do not read them as the gate.
-- The Echidna job transparently skips while no harness exists under
-  `packages/contracts/test/echidna/`.
+- The Echidna job runs the invariant harness under
+  `packages/contracts/test/echidna/` (it transparently skips only if the
+  harness directory is removed).
 - Runbook: `docs/runbooks/ci-gates-and-hermetic-builds.md`.
 
 ## 7. PR evidence

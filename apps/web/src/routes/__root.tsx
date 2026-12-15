@@ -33,6 +33,7 @@ const NAV_LINKS = [
   { to: "/pools" as const, label: "Pools" },
   { to: "/positions" as const, label: "Positions" },
   { to: "/portfolio" as const, label: "Portfolio" },
+  { to: "/profitability" as const, label: "Profitability" },
   { to: "/playground" as const, label: "Playground" },
 ]
 
