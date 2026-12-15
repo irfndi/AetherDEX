@@ -2,16 +2,21 @@
  * AetherDEX Liquidity HTTP endpoints — Phase 4 fee transparency
  *
  * POST /api/v1/liquidity/deposit-estimate — pure-compute entry-fee breakdown for
- * router liquidity deposits (addLiquidity / addLiquiditySingleSided). No chain
- * reads, no bindings: the fee is the immutable on-chain constant (10 bps), so
+ * liquidity deposits: the v4 router (`addLiquidity` /
+ * `addLiquiditySingleSided`, modes `add_liquidity` /
+ * `add_liquidity_single_sided`) and the v3 zap executor (`zap`, mode
+ * `v3_zap_single_sided`). No chain reads, no bindings: the fee is the
+ * immutable on-chain constant (10 bps, shared `ProtocolFee` library), so
  * the breakdown is deterministic and safe to expose pre-deployment.
  *
- * Amount semantics (must match `AetherRouter`): the router pulls the GROSS
- * amount the user approved and deducts the 0.1% entry fee to the treasury
- * BEFORE swap/mint. Any future calldata builder for these operations must
- * therefore encode GROSS amounts in router args, while estimates and slippage
- * min-amount bounds are derived from the NET `amountAfterProtocolFee` values
- * this endpoint returns (refund dust is likewise net of fee). See
+ * Amount semantics (must match `AetherRouter` and `AetherV3ZapExecutor`):
+ * the executor pulls the GROSS amount the user approved and deducts the
+ * 0.1% entry fee to the treasury BEFORE swap/mint. Any future calldata
+ * builder for these operations must therefore encode GROSS amounts in
+ * executor args, while estimates and slippage min-amount bounds are
+ * derived from the NET `amountAfterProtocolFee` values this endpoint
+ * returns (refund dust is likewise net of fee; a zap's `swapAmountIn`
+ * must fit the net or the executor reverts). See
  * `src/lib/protocol-fee.ts` for the full contract reference.
  */
 
@@ -27,8 +32,11 @@ const MAX_INPUTS = 8
 const UINT256_MAX_DIGITS = 78
 const UINT256_MAX = (1n << 256n) - 1n
 
-/** Router deposit entry points that incur the protocol entry fee. */
-const DEPOSIT_MODES = ["add_liquidity", "add_liquidity_single_sided"] as const
+/**
+ * Deposit entry points that incur the protocol entry fee: the v4 router
+ * modes plus the v3 zap (`AetherV3ZapExecutor.zap`, one gross input token).
+ */
+const DEPOSIT_MODES = ["add_liquidity", "add_liquidity_single_sided", "v3_zap_single_sided"] as const
 type DepositMode = (typeof DEPOSIT_MODES)[number]
 
 const isDepositMode = (value: unknown): value is DepositMode =>
@@ -46,10 +54,11 @@ const parseInputs = (raw: unknown, mode: DepositMode): { inputs?: readonly Parse
   if (raw.length < 1 || raw.length > MAX_INPUTS) {
     return { error: `amounts must contain 1 to ${MAX_INPUTS} entries` }
   }
-  // addLiquiditySingleSided pulls exactly ONE input token (the router swaps half
-  // internally), so only that single gross input is subject to the entry fee.
-  if (mode === "add_liquidity_single_sided" && raw.length !== 1) {
-    return { error: "add_liquidity_single_sided deposits take exactly one input amount" }
+  // addLiquiditySingleSided and the v3 zap each pull exactly ONE input token
+  // (the executor swaps part of it internally), so only that single gross
+  // input is subject to the entry fee.
+  if ((mode === "add_liquidity_single_sided" || mode === "v3_zap_single_sided") && raw.length !== 1) {
+    return { error: `${mode} deposits take exactly one input amount` }
   }
   const inputs: ParsedInput[] = []
   for (const entry of raw) {

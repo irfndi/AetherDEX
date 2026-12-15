@@ -123,16 +123,33 @@ describe("LiquidityForm fee surface", () => {
     expect(screen.getByText("9990 USDC")).toBeDefined()
   })
 
-  it("does not promise a treasury fee on the fee-free v3 path", async () => {
+  it("charges the same 0.1% entry fee on the v3 zap path (no zero-fee promise)", async () => {
     const user = userEvent.setup()
     render(<LiquidityForm pool={poolFixture()} token0={token0} token1={token1} />)
     await user.type(screen.getByLabelText(/Amount \(USDC\)/), "10000")
     await user.click(screen.getByRole("button", { name: "Uniswap v3" }))
 
-    // AetherV3ZapExecutor takes no protocol fee; the panel must say so and
-    // show the full amount as the deposit, not a 0.1%-reduced estimate.
-    expect(screen.getByText(/no entry fee taken/i)).toBeDefined()
-    expect(screen.getByText("10000 USDC")).toBeDefined()
-    expect(screen.queryByText("9990 USDC")).toBeNull()
+    // AetherV3ZapExecutor charges the same immutable 10 bps as AetherRouter
+    // (#365, shared ProtocolFee library): 10 USDC fee, 9,990 USDC net — the
+    // v3 panel must not promise a fee-free full-amount deposit.
+    expect(screen.queryByText(/no entry fee taken/i)).toBeNull()
+    expect(screen.getByText("10 USDC")).toBeDefined()
+    expect(screen.getByText("9990 USDC")).toBeDefined()
+    expect(screen.queryByText("10000 USDC")).toBeNull()
+  })
+
+  it("shows the floored zero fee for sub-bps v3 deposits without promising a fee-free path", async () => {
+    const user = userEvent.setup()
+    const { container } = render(<LiquidityForm pool={poolFixture()} token0={token0} token1={token1} />)
+    await user.type(screen.getByLabelText(/Amount \(USDC\)/), "0.000999")
+    await user.click(screen.getByRole("button", { name: "Uniswap v3" }))
+
+    // floor(999 * 10 / 10_000) = 0 base units: the fee legitimately floors to
+    // zero for sub-bps dust and net = gross — but larger v3 deposits still
+    // pay 0.1%, so the copy must not claim the v3 path is fee-free.
+    expect(screen.getByText("0 USDC")).toBeDefined()
+    expect(screen.getByText("0.000999 USDC")).toBeDefined()
+    expect(screen.queryByText(/no entry fee taken/i)).toBeNull()
+    expect(container.textContent).toContain("same fee on the v4 router and the v3 zap")
   })
 })

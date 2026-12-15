@@ -84,6 +84,82 @@ describe("POST /api/v1/liquidity/deposit-estimate", () => {
     expect(tooMany.status).toBe(400)
   })
 
+  it("computes the same 10 bps entry fee for the v3 zap mode (AetherV3ZapExecutor)", async () => {
+    const response = await post({
+      mode: "v3_zap_single_sided",
+      amounts: [{ token: "0xA000000000000000000000000000000000000001", grossAmount: "1000000" }],
+    })
+    expect(response.status).toBe(200)
+    const body = (await response.json()) as {
+      mode: string
+      protocolFee: {
+        chargedHere: boolean
+        amounts: Array<{
+          token: string | null
+          grossAmount: string
+          protocolFeeAmount: string
+          amountAfterProtocolFee: string
+        }>
+      }
+    }
+    expect(body.mode).toBe("v3_zap_single_sided")
+    expect(body.protocolFee.chargedHere).toBe(true)
+    expect(body.protocolFee.amounts).toEqual([
+      {
+        token: "0xA000000000000000000000000000000000000001",
+        grossAmount: "1000000",
+        protocolFeeAmount: "1000",
+        amountAfterProtocolFee: "999000",
+      },
+    ])
+  })
+
+  it("requires exactly one input for v3_zap_single_sided (the zap pulls one token)", async () => {
+    const ok = await post({ mode: "v3_zap_single_sided", amounts: [{ grossAmount: "1000000" }] })
+    expect(ok.status).toBe(200)
+
+    const tooMany = await post({
+      mode: "v3_zap_single_sided",
+      amounts: [{ grossAmount: "1" }, { grossAmount: "2" }],
+    })
+    expect(tooMany.status).toBe(400)
+  })
+
+  it("returns identical fee lines for the v3 zap and v4 single-sided modes on the same gross", async () => {
+    const grossAmount = "123456789"
+    const v3 = await post({ mode: "v3_zap_single_sided", amounts: [{ grossAmount }] })
+    const v4 = await post({ mode: "add_liquidity_single_sided", amounts: [{ grossAmount }] })
+    const v3Body = (await v3.json()) as { protocolFee: unknown }
+    const v4Body = (await v4.json()) as { protocolFee: unknown }
+    // Shared ProtocolFee library: both executors charge floor(gross/1000),
+    // so the charged breakdowns must agree exactly (only `mode` echoes differ).
+    expect(v3Body.protocolFee).toEqual(v4Body.protocolFee)
+  })
+
+  it("floors the v3 zap fee like ProtocolFee.entryFee (999 -> 0, 1000 -> 1) while staying chargedHere", async () => {
+    const cases: Array<[string, string, string]> = [
+      ["999", "0", "999"],
+      ["1000", "1", "999"],
+      ["1999", "1", "1998"],
+    ]
+    for (const [grossAmount, protocolFeeAmount, amountAfterProtocolFee] of cases) {
+      const response = await post({ mode: "v3_zap_single_sided", amounts: [{ grossAmount }] })
+      expect(response.status).toBe(200)
+      const body = (await response.json()) as {
+        protocolFee: {
+          chargedHere: boolean
+          amounts: Array<{ grossAmount: string; protocolFeeAmount: string; amountAfterProtocolFee: string }>
+        }
+      }
+      // A floored-to-zero fee on sub-bps dust is still the charged path —
+      // chargedHere stays true; the zero is floor math, not a fee exemption.
+      expect(body.protocolFee.chargedHere).toBe(true)
+      expect(body.protocolFee.amounts).toEqual([
+        { token: null, grossAmount, protocolFeeAmount, amountAfterProtocolFee },
+      ])
+    }
+  })
+
   it("rejects empty or oversized amounts arrays", async () => {
     const empty = await post({ mode: "add_liquidity", amounts: [] })
     expect(empty.status).toBe(400)
