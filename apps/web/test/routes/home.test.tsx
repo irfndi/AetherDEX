@@ -63,6 +63,23 @@ describe("HomePage", () => {
     window.removeEventListener(CONNECT_WALLET_EVENT, onConnectRequest)
   })
 
+  it("renders the range illustration labels as separate columns, with bars and caption", () => {
+    renderHome()
+    const labels = ["Lower price", "Current price", "Upper price"].map((name) => screen.getByText(name))
+    expect(new Set(labels).size).toBe(3)
+    for (const label of labels) {
+      expect(label.tagName).toBe("LI")
+      expect(label.closest("figure")).not.toBeNull()
+      expect(label.closest('[aria-hidden="true"]')).toBeNull()
+      expect(label.className).toContain("min-w-0")
+    }
+    const list = labels[0]?.closest("ul")
+    expect(list?.className).toContain("grid-cols-3")
+    const figure = labels[0]?.closest("figure")
+    expect(figure?.querySelector('[aria-hidden="true"]')?.children).toHaveLength(10)
+    expect(screen.getByText(/Illustration of a range, not live data/)).toBeDefined()
+  })
+
   it("states the protocol fee plainly, with no invented numbers", () => {
     renderHome()
     expect(screen.getByText(/0\.1% entry fee to the treasury/)).toBeDefined()

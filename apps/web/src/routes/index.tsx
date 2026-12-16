@@ -1,6 +1,7 @@
 import { createFileRoute, Link } from "@tanstack/react-router"
 import { useAccount } from "wagmi"
 import { Address } from "../components/Address"
+import { RangeIllustration } from "../components/RangeIllustration"
 import { Button } from "../components/ui/Button"
 import { Card, CardBody, CardTitle } from "../components/ui/Card"
 import { requestWalletConnect } from "../components/WalletConnect"
@@ -9,52 +10,6 @@ import { PROTOCOL_FEE_PERCENT_LABEL } from "../lib/protocol-fee"
 export const Route = createFileRoute("/")({
   component: HomePage,
 })
-
-/**
- * Dry-land silhouette of a price range: bar heights are illustrative
- * only, and the caption says so. The peak bar carries the coral signal
- * accent because it marks the current price, the one signal that
- * matters inside a range.
- */
-const RANGE_BARS = [18, 38, 62, 84, 100, 92, 74, 58, 40, 24]
-const PEAK_INDEX = 4
-const CURRENT_MARKER_LEFT = "46%"
-
-function RangeDiagram() {
-  return (
-    <figure>
-      <div className="relative" aria-hidden="true">
-        <div className="flex h-36 items-end gap-1.5 sm:gap-2">
-          {RANGE_BARS.map((height, index) => (
-            <div
-              key={index}
-              style={{ height: `${height}%` }}
-              className={`flex-1 rounded-t-sm ${index === PEAK_INDEX ? "bg-accent" : "bg-primary/70"}`}
-            />
-          ))}
-        </div>
-        <div className="absolute top-0 bottom-6 w-px bg-base-content/60" style={{ left: CURRENT_MARKER_LEFT }} />
-        <div
-          className="absolute -top-1 size-2 -translate-x-1/2 rounded-full bg-base-content"
-          style={{ left: CURRENT_MARKER_LEFT }}
-        />
-      </div>
-      <div className="mt-2 flex items-center justify-between text-xs text-base-content/70" aria-hidden="true">
-        <span>Lower price</span>
-        <span className="font-medium text-base-content">Current price</span>
-        <span>Upper price</span>
-      </div>
-      <figcaption className="mt-3 text-sm leading-relaxed text-base-content/70">
-        You choose the lower and upper price. Your liquidity earns pool fees only while the market price stays inside
-        that range. Illustration of a range, not live data.
-      </figcaption>
-      <p className="sr-only">
-        Diagram of a concentrated liquidity range. Bars rise toward the middle, where the current price marker sits
-        between the lower and upper price.
-      </p>
-    </figure>
-  )
-}
 
 const DESTINATIONS = [
   {
@@ -145,7 +100,7 @@ export function HomePage() {
           <Card>
             <CardBody className="gap-4">
               <CardTitle>Your price range</CardTitle>
-              <RangeDiagram />
+              <RangeIllustration />
             </CardBody>
           </Card>
         </div>
