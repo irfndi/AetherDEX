@@ -4,7 +4,9 @@
  * Tokens come from the canonical Uniswap default token list (fetched +
  * validated: schema + EIP-55 checksums + chainId filter), served through
  * TokenListService. The D1 `tokens` table is only a write-through cache of
- * that list — never a separately curated source.
+ * that list — never a separately curated source — except D1-only seeded
+ * demo rows (e.g. Sepolia USDC, absent from the canonical list), which the
+ * service merges/probes case-insensitively so they list and resolve once.
  */
 
 import { Effect, Layer } from "effect"

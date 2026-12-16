@@ -4,6 +4,7 @@
 
 import { Effect } from "effect"
 import { SqlClient } from "effect/sql"
+import { getAddress } from "viem"
 import {
   type LiquidityEvent,
   type Pool,
@@ -31,13 +32,30 @@ const clampLimit = (limit: number, fallback: number, max = 500): number =>
 
 /* ============ TOKENS ============ */
 
+// D1 canonical storage form is lowercase; API-facing token addresses are
+// EIP-55 checksummed. Lookups match case-insensitively (idx_tokens_lower_address
+// from 0011 serves the LOWER() probe) and lists dedupe by lowercase address so
+// case-variant duplicate rows serve each token once.
+const toChecksummedAddress = (address: string): string => {
+  try {
+    return getAddress(address)
+  } catch {
+    return address
+  }
+}
+
+const normalizeTokenRow = (row: Record<string, unknown>): Token => {
+  const token = rowToToken(row)
+  return { ...token, address: toChecksummedAddress(token.address) }
+}
+
 export const getTokenByAddress = (address: string, chainId = 1) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
     const rows =
-      yield* sql`SELECT chain_id, address, symbol, name, decimals, logo_url, is_verified, is_native, total_supply, created_at, updated_at FROM tokens WHERE chain_id = ${chainId} AND address = ${address}`
+      yield* sql`SELECT chain_id, address, symbol, name, decimals, logo_url, is_verified, is_native, total_supply, created_at, updated_at FROM tokens WHERE chain_id = ${chainId} AND LOWER(address) = LOWER(${address})`
     if (rows.length === 0) return null
-    return rowToToken(rows[0] as Record<string, unknown>)
+    return normalizeTokenRow(rows[0] as Record<string, unknown>)
   })
 
 export const listVerifiedTokens = (limit = 100, chainId = 1) =>
@@ -47,15 +65,26 @@ export const listVerifiedTokens = (limit = 100, chainId = 1) =>
     // index cannot seek and other chains' tokens leak into the result.
     const rows =
       yield* sql`SELECT chain_id, address, symbol, name, decimals, logo_url, is_verified, is_native, total_supply, created_at, updated_at FROM tokens WHERE chain_id = ${chainId} AND is_verified = 1 ORDER BY symbol LIMIT ${clampLimit(limit, 100)}`
-    return rows.map((r) => rowToToken(r as Record<string, unknown>))
+    const seen = new Set<string>()
+    const tokens: Token[] = []
+    for (const row of rows) {
+      const token = normalizeTokenRow(row as Record<string, unknown>)
+      const key = token.address.toLowerCase()
+      if (seen.has(key)) continue
+      seen.add(key)
+      tokens.push(token)
+    }
+    return tokens
   })
 
 export const upsertToken = (token: Omit<Token, "createdAt" | "updatedAt">) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
+    const canonical = token.address.toLowerCase()
+    yield* sql`DELETE FROM tokens WHERE chain_id = ${token.chainId} AND LOWER(address) = LOWER(${canonical}) AND address <> ${canonical}`
     yield* sql`
       INSERT INTO tokens (chain_id, address, symbol, name, decimals, logo_url, is_verified, is_native, total_supply, created_at, updated_at)
-      VALUES (${token.chainId}, ${token.address}, ${token.symbol}, ${token.name}, ${token.decimals}, ${token.logoUrl}, ${token.isVerified ? 1 : 0}, ${token.isNative ? 1 : 0}, ${token.totalSupply}, ${Date.now()}, ${Date.now()})
+      VALUES (${token.chainId}, ${canonical}, ${token.symbol}, ${token.name}, ${token.decimals}, ${token.logoUrl}, ${token.isVerified ? 1 : 0}, ${token.isNative ? 1 : 0}, ${token.totalSupply}, ${Date.now()}, ${Date.now()})
       ON CONFLICT(chain_id, address) DO UPDATE SET
         symbol = excluded.symbol,
         name = excluded.name,
