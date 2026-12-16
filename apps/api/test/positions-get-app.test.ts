@@ -1,6 +1,6 @@
 /**
  * GET /api/v1/users/:address/positions through the full app (SELF +
- * compress/httpCache mounted in src/index.ts).
+ * httpCache mounted in src/index.ts).
  *
  * Regression guards for the #344 cross-cutting changes, which the existing
  * suites only exercised in pieces (compact-routes drives the route directly
@@ -11,8 +11,11 @@
  *   column error and GET positions returned 500. Seeding a pool row makes
  *   the join real, so a regression to unqualified columns fails here.
  * - The positions polling contract on the real route: private no-cache +
- *   ETag, bodyless 304 on If-None-Match, and gzip (weak ETag) when the
- *   client accepts it.
+ *   strong ETag, bodyless 304 on If-None-Match, and a body that decodes to
+ *   JSON with exactly ONE decoding step (the double-gzip regression: app
+ *   pre-compression lacked encodeBody:"manual", so the runtime encoded the
+ *   already-gzipped body again — wire-level guard is
+ *   scripts/check-content-encoding.ts).
  */
 import { env, SELF } from "cloudflare:test"
 import { beforeAll, describe, expect, it } from "vitest"
@@ -104,22 +107,33 @@ describe("GET /api/v1/users/:address/positions (full app)", () => {
     expect(second.headers.get("ETag")).toBe(etag)
   })
 
-  it("gzips with a weak ETag when accepted, and 304s the weak tag without re-compressing", async () => {
+  it("serves a body decodable in exactly one step (no double-gzip), strong ETag, 304 on revalidation", async () => {
     const first = await SELF.fetch(positionsUrl, { headers: { "Accept-Encoding": "gzip" } })
     expect(first.status).toBe(200)
-    expect(first.headers.get("Content-Encoding")).toBe("gzip")
-    const weakEtag = first.headers.get("ETag")
-    expect(weakEtag).toMatch(/^W\/"[0-9a-f]{64}"$/)
+    const etag = first.headers.get("ETag")
+    expect(etag).toMatch(/^"[0-9a-f]{64}"$/)
 
-    const decoded = new Response(first.body?.pipeThrough(new DecompressionStream("gzip")))
-    const body = (await decoded.json()) as { count: number }
+    // Decode exactly as a client would: once, per the Content-Encoding label.
+    // A second gzip layer (or an unlabeled gzip body) fails the JSON checks.
+    const encoding = first.headers.get("Content-Encoding")
+    expect(encoding === null || encoding === "gzip").toBe(true)
+    const raw = new Uint8Array(await first.arrayBuffer())
+    const plain =
+      encoding === "gzip"
+        ? new Uint8Array(
+            await new Response(new Response(raw).body?.pipeThrough(new DecompressionStream("gzip"))).arrayBuffer(),
+          )
+        : raw
+    expect(plain[0]).toBe(0x7b) // "{" — JSON, not another encoded layer
+    const body = JSON.parse(new TextDecoder().decode(plain)) as { count: number }
     expect(body.count).toBe(POSITION_COUNT)
 
     const second = await SELF.fetch(positionsUrl, {
-      headers: { "Accept-Encoding": "gzip", "If-None-Match": weakEtag as string },
+      headers: { "Accept-Encoding": "gzip", "If-None-Match": etag as string },
     })
     expect(second.status).toBe(304)
     expect(second.headers.get("Content-Encoding")).toBeNull()
+    expect(second.headers.get("ETag")).toBe(etag)
     expect(await second.text()).toBe("")
   })
 })

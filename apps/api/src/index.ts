@@ -7,7 +7,6 @@
 
 import { Effect } from "effect"
 import { Hono } from "hono"
-import { compress } from "hono/compress"
 import { cors } from "hono/cors"
 import { logger } from "hono/logger"
 import { secureHeaders } from "hono/secure-headers"
@@ -94,14 +93,22 @@ type Bindings = {
 // the worker export below is what Cloudflare actually runs.
 export const app = new Hono<{ Bindings: Bindings; Variables: AuthVariables }>()
 
-// Middleware — BR wire-size reduction (docs/br-api.md): gzip/deflate compression
-// outermost (Workers CompressionStream has no brotli), ETag/Cache-Control inside
-// it so 304 revalidation short-circuits before compression work.
+// Middleware — BR wire-size reduction (docs/br-api.md): ETag/Cache-Control via
+// httpCache, and deliberately NO app-level compression middleware. workerd's
+// default Response `encodeBody: "automatic"` already negotiates gzip/brotli
+// at serialization and labels Content-Encoding. The previous hono `compress`
+// pre-gzipped the body with CompressionStream but built its Response without
+// `encodeBody: "manual"`, so the runtime encoded the already-gzipped body a
+// second time: wire responses were gzip-twice under a single Content-Encoding
+// header and browser fetch() could not parse the JSON on the real stack
+// (in-process app.fetch unit tests never cross HTTP serialization, so they
+// stayed green). Regression guard: scripts/check-content-encoding.ts against
+// a real `wrangler dev` stack.
 //
-// Security headers sit OUTSIDE both: hono secureHeaders stamps ctx.res after
-// next(), so it must wrap httpCache — whose 304 is built from a fresh Headers
-// object and would silently discard headers set inside it. Outermost also
-// covers short-circuits (CORS preflight, rate-limit 429, circuit 503),
+// Security headers sit OUTSIDE httpCache: hono secureHeaders stamps ctx.res
+// after next(), so it must wrap httpCache — whose 304 is built from a fresh
+// Headers object and would silently discard headers set inside it. Outermost
+// also covers short-circuits (CORS preflight, rate-limit 429, circuit 503),
 // notFound, and onError responses.
 app.use(
   "*",
@@ -127,7 +134,6 @@ app.use(
     },
   }),
 )
-app.use("*", compress({ threshold: 512 }))
 app.use("*", httpCache())
 app.use("*", logger())
 app.use(
