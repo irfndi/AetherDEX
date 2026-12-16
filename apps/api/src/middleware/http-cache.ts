@@ -1,11 +1,14 @@
 /**
  * BR: Cache-Control + ETag policy for GET JSON responses.
  *
- * Registered inside hono `compress` (see src/index.ts): this middleware sees
- * the identity body, hashes it for a strong ETag, and short-circuits matching
- * If-None-Match requests with a bodyless 304 before any compression work.
- * `compress` weakens the ETag on 200s (W/ prefix) when it encodes; matching
- * here is weak-insensitive and the 304 re-emits the form the client received.
+ * This middleware sees the identity body (app-level compression was removed —
+ * see src/index.ts: the runtime's automatic `encodeBody` negotiates the wire
+ * encoding at serialization, outside the Worker), hashes it for a strong
+ * ETag, and short-circuits matching If-None-Match requests with a bodyless
+ * 304. The strong ETag always identifies the identity representation, so it
+ * is emitted unchanged regardless of the encoding the runtime later picks;
+ * matching stays weak-insensitive so legacy weak-form tags (emitted by the
+ * old app-level `compress` before its removal) still revalidate.
  *
  * Policies (first match wins; anything unmatched gets no cache headers):
  *   tokens list/detail  public, short browser TTL + long shared TTL (the
@@ -73,10 +76,14 @@ function ifNoneMatchMatches(header: string | undefined, strongEtag: string): boo
     .some((t) => t === "*" || stripWeak(t) === strongEtag)
 }
 
-/** Compress-mechanism agreement: hono `compress` weakens ETags it encodes (gzip/deflate accepted). */
-function clientAcceptsCompression(c: Context): boolean {
-  const accept = c.req.header("Accept-Encoding") ?? ""
-  return /(^|,)\s*(gzip|deflate|\*)/.test(accept)
+const varyAcceptEncodingRegExp = /(?:^|,)\s*accept-encoding\s*(?:,|$)/i
+
+/** The wire encoding varies by Accept-Encoding (runtime-negotiated), so caches must key on it. */
+function addVaryAcceptEncoding(headers: Headers): void {
+  const vary = headers.get("Vary")
+  if (vary === "*") return
+  if (!vary) headers.set("Vary", "Accept-Encoding")
+  else if (!varyAcceptEncodingRegExp.test(vary)) headers.set("Vary", `${vary}, Accept-Encoding`)
 }
 
 export function httpCache() {
@@ -90,6 +97,7 @@ export function httpCache() {
     const res = c.res
     if (res.status !== 200 || !res.body) return
     if (!res.headers.has("Cache-Control")) res.headers.set("Cache-Control", policy.cacheControl)
+    addVaryAcceptEncoding(res.headers)
     if (!policy.etag) return
 
     let strongEtag: string
@@ -102,7 +110,7 @@ export function httpCache() {
 
     if (ifNoneMatchMatches(c.req.header("If-None-Match"), strongEtag)) {
       const headers = new Headers()
-      headers.set("ETag", clientAcceptsCompression(c) ? `W/${strongEtag}` : strongEtag)
+      headers.set("ETag", strongEtag)
       const cacheControl = res.headers.get("Cache-Control")
       if (cacheControl) headers.set("Cache-Control", cacheControl)
       headers.set("Vary", "Accept-Encoding")
