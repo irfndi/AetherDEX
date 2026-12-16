@@ -4,11 +4,16 @@
  * Serves the canonical Uniswap default token list (fetched + validated:
  * schema + EIP-55 checksums + chainId filter). The D1 `tokens` table is used
  * strictly as a write-through CACHE of that list (fallback when the upstream
- * fetch fails) — never a separately curated source.
+ * fetch fails) — never a separately curated source. Two narrow exceptions,
+ * both case-insensitive and deduped: D1-only `source = 'token-list'` rows
+ * (demo-seeded tokens the canonical list does not carry, e.g. Sepolia USDC)
+ * merge into list reads and answer single-token lookups the canonical list
+ * misses. D1 stores addresses lowercase; responses are checksummed.
  */
 
 import { Context, Effect, Layer } from "effect"
 import { SqlClient } from "effect/sql"
+import { getAddress } from "viem"
 import { rowToToken } from "../db/schema"
 import { TokenListValidationError, type ValidatedToken, validateTokenList } from "../lib/token-list"
 import type { TokenInfo } from "./token.service"
@@ -86,6 +91,35 @@ interface TokenListCachePayload {
   readonly asOf: number
   readonly tokens: readonly ValidatedToken[]
 }
+
+// D1 stores token addresses lowercase (canonical form — see token.service);
+// API responses carry the EIP-55 checksum. Normalize D1-sourced rows on read
+// and dedupe by lowercase address so a D1 holding case-variant duplicate rows
+// (the (chain_id, address) key is case-sensitive) still serves each token once.
+const toChecksummedAddress = (address: string): string => {
+  try {
+    return getAddress(address)
+  } catch {
+    return address
+  }
+}
+
+const normalizeToken = (token: TokenInfo): TokenInfo => ({ ...token, address: toChecksummedAddress(token.address) })
+
+const dedupeTokensByAddress = (tokens: readonly TokenInfo[]): TokenInfo[] => {
+  const seen = new Set<string>()
+  const out: TokenInfo[] = []
+  for (const token of tokens) {
+    const key = token.address.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(token)
+  }
+  return out
+}
+
+/** Row cap of the D1 fallback read — the merge probe is only complete at or below it. */
+const D1_FALLBACK_CAP = 500
 
 function toTokenInfo(token: ValidatedToken, chainId: number, asOf: number): TokenInfo {
   return {
@@ -169,9 +203,13 @@ const makeTokenListService = Effect.gen(function* () {
       (token) =>
         // Chain-scoped: tokens are keyed by (chain_id, address) — the same address on two
         // chains is two different tokens and must not overwrite each other's cache rows.
+        // Stored LOWERCASE (canonical D1 form): pools/price_cache and the exact
+        // pool<->token joins are lowercase, and a checksummed insert beside a
+        // seeded lowercase row would duplicate it under the case-sensitive key.
+        // Reads normalize back to EIP-55 (see normalizeToken).
         sql`
           INSERT INTO tokens (chain_id, address, symbol, name, decimals, logo_url, is_verified, is_native, total_supply, created_at, updated_at, source)
-          VALUES (${deps.chainId}, ${token.address}, ${token.symbol}, ${token.name}, ${token.decimals}, ${token.logoURI}, 1, 0, NULL, ${asOf}, ${asOf}, 'token-list')
+          VALUES (${deps.chainId}, ${token.address.toLowerCase()}, ${token.symbol}, ${token.name}, ${token.decimals}, ${token.logoURI}, 1, 0, NULL, ${asOf}, ${asOf}, 'token-list')
           ON CONFLICT(chain_id, address) DO UPDATE SET
             symbol = excluded.symbol,
             name = excluded.name,
@@ -236,7 +274,11 @@ const makeTokenListService = Effect.gen(function* () {
       ORDER BY symbol ASC
       LIMIT 500
     `
-      .pipe(Effect.map((rows) => rows.map((r) => rowToToken(r as Record<string, unknown>))))
+      .pipe(
+        Effect.map((rows) =>
+          dedupeTokensByAddress(rows.map((r) => normalizeToken(rowToToken(r as Record<string, unknown>)))),
+        ),
+      )
       .pipe(Effect.catch(() => Effect.succeed([] as TokenInfo[])))
 
   /** Uncapped fallback read of one canonical token by address, for getToken. */
@@ -247,7 +289,7 @@ const makeTokenListService = Effect.gen(function* () {
         WHERE source = 'token-list' AND is_verified = 1 AND chain_id = ${deps.chainId} AND LOWER(address) = LOWER(${address})
       `) as unknown as readonly Record<string, unknown>[]
       if (rows.length === 0) return null
-      return rowToToken(rows[0] as Record<string, unknown>)
+      return normalizeToken(rowToToken(rows[0] as Record<string, unknown>))
     }).pipe(Effect.mapError((e) => new TokenListError(`Token list unavailable: ${String(e)}`)))
 
   const applyOptions = (indexed: IndexedTokens, options?: TokenSearchOptions): TokenInfo[] => {
@@ -294,23 +336,44 @@ const makeTokenListService = Effect.gen(function* () {
   const listTokens = (options?: TokenSearchOptions): Effect.Effect<TokenInfo[], TokenListError> =>
     Effect.gen(function* () {
       const indexed = yield* resolveTokens()
-      return applyOptions(indexed, options)
+      // Merge D1-only token-list rows (e.g. demo-seeded Sepolia USDC, which the
+      // canonical Uniswap list does not carry) so they list exactly once beside
+      // the canonical entries — deduped case-insensitively, canonical wins.
+      // Only when the canonical set fits the D1 fallback cap: above it the
+      // capped probe cannot represent the extras reliably, and the canonical
+      // list (mainnet-scale) is served as-is without a per-request D1 probe.
+      if (indexed.tokens.length > D1_FALLBACK_CAP) return applyOptions(indexed, options)
+      const d1Tokens = yield* readD1Cache()
+      if (d1Tokens.length === 0) return applyOptions(indexed, options)
+      const extras = d1Tokens.filter((token) => !indexed.byAddress.has(token.address.toLowerCase()))
+      if (extras.length === 0) return applyOptions(indexed, options)
+      return applyOptions(indexTokens(dedupeTokensByAddress([...indexed.tokens, ...extras])), options)
     })
 
   const getToken = (address: string): Effect.Effect<TokenInfo | null, TokenListError> =>
     Effect.gen(function* () {
-      // KV has the complete canonical list: an address absent from it is authoritative.
+      // KV has the complete canonical list, but it is NOT the whole token
+      // universe: D1-only rows (demo-seeded tokens such as Sepolia USDC, absent
+      // from the canonical list) must still resolve. On a canonical miss, probe
+      // D1 case-insensitively; a probe failure only means "no D1 row" here
+      // because the canonical list itself answered fine.
       const cached = yield* readCache().pipe(Effect.catch(() => Effect.succeed(null)))
       if (cached) {
-        return cached.byAddress.get(address.toLowerCase()) ?? null
+        const hit = cached.byAddress.get(address.toLowerCase())
+        if (hit) return hit
+        return yield* readD1Token(address).pipe(Effect.catch(() => Effect.succeed(null)))
       }
       // KV miss: refresh (fetch + re-cache). On fetch failure fall back to an
       // uncapped direct D1 lookup by address, so a canonical token beyond the
-      // listTokens 500-row cap still resolves.
+      // listTokens 500-row cap still resolves (and a D1 failure still surfaces
+      // as TokenListError — there is no other source left).
       const indexed = yield* refreshIndexed().pipe(
         Effect.catch(() => readD1Token(address).pipe(Effect.map((t) => indexTokens(t ? [t] : [])))),
       )
-      return indexed.byAddress.get(address.toLowerCase()) ?? null
+      const hit = indexed.byAddress.get(address.toLowerCase())
+      if (hit) return hit
+      // Fetch succeeded but the token is D1-only (seeded): probe D1 as above.
+      return yield* readD1Token(address).pipe(Effect.catch(() => Effect.succeed(null)))
     })
 
   return { listTokens, getToken, refresh }

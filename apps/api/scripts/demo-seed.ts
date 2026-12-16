@@ -24,11 +24,19 @@
  *   SECONDS (per 0012). tp_sl_orders deadline/created_at are milliseconds
  *   (compared against Date.now() in the keeper paths).
  * - pools.token0_address / token1_address and tokens.address are stored
- *   LOWERCASE. The quote resolver lowercases its lookup and matches exactly
- *   (swap.service.ts resolvePoolMeta), and the position queries join
- *   tokens.address = pools.token*_address exactly
- *   (position.service.ts listByUser). Token reads fall back to LOWER()
- *   scans, so lowercase token rows still resolve (token.service.ts).
+ *   LOWERCASE — the canonical D1 form. The quote resolver lowercases its
+ *   lookup and matches exactly (swap.service.ts resolvePoolMeta), and the
+ *   position queries join tokens.address = pools.token*_address exactly
+ *   (position.service.ts listByUser), so checksummed token rows would break
+ *   those joins. Token reads are case-insensitive (LOWER() probes) and
+ *   normalize the returned address to its EIP-55 checksum
+ *   (token.service.ts / token-list.service.ts). The seed also DELETES any
+ *   case-variant duplicate of a seeded token (e.g. the checksummed row an
+ *   older token-list write-through left beside the seeded lowercase one),
+ *   because the (chain_id, address) key is case-sensitive — re-seeding an
+ *   existing local D1 converges to exactly one lowercase row per token.
+ *   The token-list write-through now stores lowercase too, so the two
+ *   writers can no longer recreate the duplicate pair.
  * - user addresses are stored CHECKSUMMED because the positions route
  *   filters user_address verbatim with the wallet-supplied address.
  * - Pool ids mirror @uniswap/v4-sdk Pool.getPoolId: keccak256 of
@@ -261,10 +269,15 @@ const userRowsSql = (): string[] => {
 }
 
 const tokenRowsSql = (chainId: number): string[] => {
-  const lines = [`-- Demo tokens on chain ${chainId} (stored lowercase, see header)`]
+  const lines = [`-- Demo tokens on chain ${chainId} (stored lowercase canonical, see header)`]
   for (const token of DEMO_TOKENS) {
+    const canonical = getAddress(token.address).toLowerCase()
+    // Remove case-variant duplicates first: the (chain_id, address) key is
+    // case-sensitive, so a checksummed row left by an older canonical-list
+    // write-through would otherwise coexist with the seeded lowercase row.
     lines.push(
-      `INSERT INTO tokens (chain_id, address, symbol, name, decimals, logo_url, is_verified, is_native, total_supply, source, created_at, updated_at) VALUES (${chainId}, ${sqlString(getAddress(token.address).toLowerCase())}, ${sqlString(token.symbol)}, ${sqlString(token.name)}, ${token.decimals}, NULL, 1, 0, NULL, 'token-list', ${SEED_TS_MS}, ${SEED_TS_MS}) ON CONFLICT(chain_id, address) DO UPDATE SET symbol = excluded.symbol, name = excluded.name, decimals = excluded.decimals, logo_url = excluded.logo_url, is_verified = excluded.is_verified, is_native = excluded.is_native, total_supply = excluded.total_supply, source = excluded.source, updated_at = excluded.updated_at;`,
+      `DELETE FROM tokens WHERE chain_id = ${chainId} AND LOWER(address) = ${sqlString(canonical)} AND address <> ${sqlString(canonical)};`,
+      `INSERT INTO tokens (chain_id, address, symbol, name, decimals, logo_url, is_verified, is_native, total_supply, source, created_at, updated_at) VALUES (${chainId}, ${sqlString(canonical)}, ${sqlString(token.symbol)}, ${sqlString(token.name)}, ${token.decimals}, NULL, 1, 0, NULL, 'token-list', ${SEED_TS_MS}, ${SEED_TS_MS}) ON CONFLICT(chain_id, address) DO UPDATE SET symbol = excluded.symbol, name = excluded.name, decimals = excluded.decimals, logo_url = excluded.logo_url, is_verified = excluded.is_verified, is_native = excluded.is_native, total_supply = excluded.total_supply, source = excluded.source, updated_at = excluded.updated_at;`,
     )
   }
   return lines

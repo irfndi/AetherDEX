@@ -119,16 +119,23 @@ the seeded stack returning `200` is asserted by
   that legacy math. Strict V4 quoting needs real deployment addresses.
 - **`GET /tokens` online vs offline.** Online it serves the canonical
   Uniswap list filtered to `CHAIN_ID` (Sepolia currently lists only UNI and
-  WETH). The seeded USDC row serves through the D1 fallback
-  (`source = 'token-list'`) when the fetch fails, and through direct token
-  reads. A successful canonical refresh may add checksummed duplicate token
-  rows beside the seeded lowercase ones in local D1; this is cosmetic.
-- **Lowercase pool/token addresses are load-bearing.** The quote resolver
-  lowercases its lookup and matches exactly, and position queries join
-  `tokens.address = pools.token*_address` exactly, so seeded rows store
-  lowercase. Rows written by the indexer may use checksummed spellings and
-  miss the quote lookup; reconciling that casing mismatch is separate work
-  outside this seed.
+  WETH in that list), merged case-insensitively with D1-only
+  `source = 'token-list'` rows — so the seeded USDC appears exactly once
+  beside UNI/WETH whether the upstream fetch succeeds or the D1 fallback
+  serves. Single-token reads likewise probe D1 (case-insensitive) when the
+  canonical list misses, so seeded tokens resolve in any casing. Returned
+  token addresses are EIP-55 checksummed.
+- **Lowercase is the canonical D1 storage form for tokens and pools.** The
+  quote resolver lowercases its lookup and matches pools exactly, and
+  position queries join `tokens.address = pools.token*_address` exactly, so
+  both tables store lowercase and token reads normalize the returned
+  address to its checksum. The seed deletes case-variant duplicate token
+  rows (e.g. checksummed rows an older canonical-list write-through left on
+  an existing local D1) before upserting, and the write-through now stores
+  lowercase too — re-running `demo:seed` on a polluted local D1 converges
+  to one row per token per chain; no manual wipe is needed. Rows written
+  by the indexer with other spellings still miss the exact pool lookup;
+  reconciling pool-side casing is separate work outside this seed.
 - **Fixed timestamps.** Seed rows carry fixed `2026-12-01` timestamps for
   determinism. Seeded pool observations therefore age out of the rolling
   24h aggregates window (computed from `block_timestamp` relative to wall
