@@ -83,9 +83,11 @@ function applyEvent(state: V3PositionState, event: V3LiquidityEvent): V3Position
   const delta0 = toBigInt(event.amount0)
   const delta1 = toBigInt(event.amount1)
   if (event.eventType === "increase") {
+    const liquidity = state.liquidity + deltaLiquidity
     return {
       ...state,
-      liquidity: state.liquidity + deltaLiquidity,
+      isActive: state.isActive || liquidity > 0n,
+      liquidity,
       amount0: state.amount0 + delta0,
       amount1: state.amount1 + delta1,
       costBasis0: state.costBasis0 + delta0,
