@@ -321,8 +321,9 @@ export function SwapPage() {
 
   return (
     <div className="mx-auto max-w-md py-10 px-4">
-      <Card className="contour relative overflow-hidden">
-        <CardBody>
+      <Card className="relative overflow-hidden">
+        <div className="contour pointer-events-none absolute inset-0" aria-hidden="true" />
+        <CardBody className="relative z-10">
           <div className="flex flex-col gap-4">
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0">

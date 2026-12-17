@@ -77,7 +77,7 @@ export function SwapAmountField({
           ) : null}
         </span>
       </div>
-      <div className="flex min-w-0 items-center gap-3">
+      <div className="flex min-w-0 flex-col gap-3">
         <input
           id={inputId}
           type="text"
@@ -89,7 +89,7 @@ export function SwapAmountField({
           value={value}
           readOnly={readOnly}
           onChange={(e) => onChange(sanitizeAmountInput(e.target.value))}
-          className="input min-w-0 flex-1 border-0 bg-transparent p-0 text-3xl font-medium tabular-nums focus:outline-none"
+          className="input min-w-0 w-full border-0 bg-transparent p-0 text-3xl font-medium tabular-nums focus:outline-none"
         />
         <TokenSearch onSelect={onTokenChange} selectedToken={token} placeholder="Search token" />
       </div>
