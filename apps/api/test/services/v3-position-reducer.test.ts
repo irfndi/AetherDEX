@@ -80,6 +80,20 @@ describe("reduceV3PositionEvents", () => {
     })
   })
 
+  it("reactivates a position that is re-increased after a full exit", () => {
+    const positions = reduceV3PositionEvents([
+      event({ eventType: "increase", blockNumber: 1 }),
+      event({ eventType: "decrease", blockNumber: 2, liquidityDelta: "100", amount0: "10", amount1: "20" }),
+      event({ eventType: "increase", blockNumber: 3, liquidityDelta: "5", amount0: "1", amount1: "2" }),
+    ])
+    expect(positions.get("7")).toMatchObject({
+      liquidity: 5n,
+      amount0: 1n,
+      amount1: 2n,
+      isActive: true,
+    })
+  })
+
   it("does not publish an invalid underflowed state", () => {
     const positions = reduceV3PositionEvents([event({ eventType: "decrease", liquidityDelta: "101" })])
     expect(positions.has("7")).toBe(false)

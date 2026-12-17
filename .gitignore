@@ -97,3 +97,6 @@ slither-report*.json
 # beads per-developer local working cache (regenerated from ROADMAP.md via `bd`).
 # ROADMAP.md is the tracked, authoritative snapshot — do not commit .beads/.
 .beads/
+
+# Tear property/model failure database
+.tear-failures/
