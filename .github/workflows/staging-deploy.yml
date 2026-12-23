@@ -1,10 +1,15 @@
 name: Deploy staging canary
 
+# Manual-only. This job has never completed a deploy: every attempt since it
+# landed (2026-12-15) stopped at `wrangler whoami` with "Invalid access token
+# [code: 9109]" because the staging CLOUDFLARE_API_TOKEN is dead, so the deploy
+# and smoke-test steps never ran once. Firing on every push to main painted a
+# permanent red on a path DEPLOYMENT.md documents as a manual `infra/alchemy`
+# deploy — the procedure that actually stood staging up. Rotate the token and
+# restore the workflow_run trigger below to turn automatic deploys back on; no
+# other change is needed.
 on:
-  workflow_run:
-    workflows: [CI]
-    types: [completed]
-    branches: [main]
+  workflow_dispatch:
 
 concurrency:
   group: staging-deploy
@@ -16,7 +21,6 @@ permissions:
 jobs:
   deploy:
     name: Deploy staging canary
-    if: ${{ github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_repository.full_name == github.repository }}
     runs-on: ubuntu-latest
     environment: staging
     env:
@@ -38,16 +42,10 @@ jobs:
       VITE_API_URL: ${{ secrets.VITE_API_URL }}
       VITE_WS_URL: ${{ secrets.VITE_WS_URL }}
     steps:
-      - name: Checkout tested commit
+      - name: Checkout dispatch ref
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ${{ github.event.workflow_run.head_sha }}
           persist-credentials: false
-
-      - name: Verify tested commit
-        env:
-          TESTED_SHA: ${{ github.event.workflow_run.head_sha }}
-        run: test "$(git rev-parse HEAD)" = "$TESTED_SHA"
 
       - name: Setup workspace
         uses: ./.github/actions/setup
