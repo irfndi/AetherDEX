@@ -87,9 +87,13 @@ Worker and is a workers.dev routing/deployment problem, not an API route error.
 
 ## CI deployment flow
 
-Every successful CI run on `main` triggers the `Deploy staging canary` workflow.
-It deploys the `staging` Alchemy stage, uploads the `aetherdex-web-staging`
-Pages project, and checks both `/api/v1/ping` and `/health`.
+The `Deploy staging canary` workflow is manual-only (`workflow_dispatch`): it has
+never completed a deploy, because the staging `CLOUDFLARE_API_TOKEN` is invalid
+(`Invalid access token [code: 9109]`) and every run stops at `wrangler whoami`.
+Dispatching it deploys the `staging` Alchemy stage, uploads the
+`aetherdex-web-staging` Pages project, and checks both `/api/v1/ping` and
+`/health`. It returns to running on every successful CI run on `main` once the
+token is rotated and the `workflow_run` trigger is restored.
 
 Production is released only by a tag such as `v0.2.0`. The release guard
 requires the tag commit to be on `main` and requires `0.2.0` in the root,
