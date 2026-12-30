@@ -147,6 +147,12 @@ export function rateLimit(options: RateLimitOptions = {}): RateLimitMiddleware {
     }
     const caller = identifyCaller(c)
     const counter = env.COUNTER ?? null
+    if (!counter && env.SAFETY_KV_FALLBACK !== "true") {
+      // No atomic-counter DO and KV fallback disabled: fail open rather than
+      // writing a counter to KV on every mutation (Free plan: 1k writes/day).
+      await next()
+      return
+    }
 
     let outcome: RateLimitOutcome
     try {

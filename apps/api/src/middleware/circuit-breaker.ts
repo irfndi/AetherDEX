@@ -249,6 +249,12 @@ export function circuitBreaker(options: CircuitBreakerOptions = {}): CircuitBrea
     const failureThreshold = options.failureThreshold ?? envConfig.failureThreshold
     const cooldownSeconds = options.cooldownSeconds ?? envConfig.cooldownSeconds
     const counter = env.COUNTER ?? null
+    if (!counter && env.SAFETY_KV_FALLBACK !== "true") {
+      // No atomic-counter DO and KV fallback disabled: pass through without
+      // maintaining breaker state in KV (Free plan: 1k writes/day).
+      await next()
+      return
+    }
     const now = Date.now()
 
     const state = await readState(kv, stateKey)

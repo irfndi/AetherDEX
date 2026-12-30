@@ -150,6 +150,25 @@ describe("handlePriceRefresh (via processQueueBatch)", () => {
     expect(retry).not.toHaveBeenCalled()
   })
 
+  it("skips KV writes for unchanged prices and failed (zero) lookups", async () => {
+    stubCoinGecko(3.5)
+    await env.CACHE.put(`price:1:${TOKEN_A}`, JSON.stringify({ tokenAddress: TOKEN_A, priceUsd: 3.5, updatedAt: 1 }), {
+      expirationTtl: 300,
+    })
+    const msg: PriceRefreshMessage = { type: "price-refresh", tokens: [TOKEN_A, TOKEN_B] }
+    const { batch, ack } = makeBatch(msg)
+    const queueEnv = makeQueueEnv()
+
+    await processQueueBatch(batch, queueEnv)
+
+    // Unchanged price: existing entry is left intact (updatedAt stays 1).
+    const raw = await env.CACHE.get(`price:1:${TOKEN_A}`)
+    expect(JSON.parse(raw as string)).toMatchObject({ priceUsd: 3.5, updatedAt: 1 })
+    // Failed lookup (no entry in the price map): nothing cached under price:1:<token>.
+    expect(await env.CACHE.get(`price:1:${TOKEN_B}`)).toBeNull()
+    expect(ack).toHaveBeenCalledTimes(1)
+  })
+
   it("continues to the next token when one fetch fails", async () => {
     const fetchMock = vi.fn((url: string) => {
       if (url.includes(TOKEN_A.toLowerCase())) {

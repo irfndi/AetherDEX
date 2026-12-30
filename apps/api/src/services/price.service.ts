@@ -374,13 +374,10 @@ const makePriceService = (deps: PriceServiceDeps): PriceService => {
         const kvHit = yield* readKvPrice(kv, `${chainId}:${tokenAddress}`)
         if (Option.isSome(kvHit)) return kvHit.value
 
-        // 2. Check D1 cache (5min freshness)
+        // 2. Check D1 cache (5min freshness). No KV backfill on a D1 hit —
+        // reads must not amplify into KV writes (Free-plan 1k writes/day).
         const d1Hit = yield* readD1Price(db, tokenAddress, chainId)
-        if (Option.isSome(d1Hit)) {
-          // Backfill KV for next time
-          yield* writeKvPrice(kv, d1Hit.value, `${chainId}:${tokenAddress}`)
-          return d1Hit.value
-        }
+        if (Option.isSome(d1Hit)) return d1Hit.value
 
         // 3. Fetch from external sources
         return yield* fetchExternalPrice(kv, db, tokenAddress, chainId)
@@ -403,19 +400,12 @@ const makePriceService = (deps: PriceServiceDeps): PriceService => {
         })
 
         // 2. One batched D1 query for all KV misses (was: one point lookup per token).
+        // D1 hits are returned without backfilling KV: a read path must not
+        // fan out into KV writes (Free-plan 1k writes/day).
         let missing = unique.filter((a) => !resolved.has(a))
         if (missing.length > 0) {
           const d1Hits = yield* readD1PricesBatch(db, missing, chainId)
           for (const [addr, data] of d1Hits) resolved.set(addr, data)
-          // Backfill KV for the D1 hits.
-          yield* Effect.forEach(
-            [...d1Hits.values()],
-            (data) => writeKvPrice(kv, data, `${chainId}:${data.tokenAddress}`),
-            {
-              concurrency: 25,
-              discard: true,
-            },
-          )
           missing = unique.filter((a) => !resolved.has(a))
         }
 

@@ -12,6 +12,12 @@ export interface SafetyEnv {
   CACHE?: KVNamespace
   /** Atomic-counter Durable Object binding (rate limits / breaker counters). */
   COUNTER?: DurableObjectNamespace
+  /**
+   * Opt-in KV fallback for when COUNTER is not bound ("true" enables it).
+   * Default off: missing COUNTER fails open instead of burning the Workers KV
+   * write quota on every rate-limited request / breaker failure.
+   */
+  SAFETY_KV_FALLBACK?: string
   RATE_LIMIT_MAX?: string
   RATE_LIMIT_WINDOW_SECONDS?: string
   CIRCUIT_FAILURE_THRESHOLD?: string

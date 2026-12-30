@@ -23,7 +23,11 @@ export default Alchemy.Stack(
   "AetherDEXCloudflare",
   {
     providers: Cloudflare.providers(),
-    state: Cloudflare.state(),
+    // The Cloudflare state-store Durable Object averaged 21.3 ms CPU/request
+    // (#399), over the Free-plan 10 ms limit. Local state keeps that traffic
+    // out of the Workers account; set ALCHEMY_STATE_STORE=cloudflare to opt
+    // back into the remote store.
+    state: process.env.ALCHEMY_STATE_STORE === "cloudflare" ? Cloudflare.state() : Alchemy.localState(),
   },
   Effect.gen(function* () {
     const stage = yield* Alchemy.Stage
@@ -70,6 +74,8 @@ export default Alchemy.Stack(
       VOLUME_ALERT_WINDOW_SECONDS: process.env.VOLUME_ALERT_WINDOW_SECONDS ?? "300",
       VOLUME_ALERT_THRESHOLD_USD: process.env.VOLUME_ALERT_THRESHOLD_USD ?? "1000000",
       VOLUME_ALERT_COOLDOWN_SECONDS: process.env.VOLUME_ALERT_COOLDOWN_SECONDS ?? "900",
+      PRICE_REFRESH_INTERVAL_MINUTES:
+        process.env.PRICE_REFRESH_INTERVAL_MINUTES ?? (stage === "production" ? "5" : "15"),
     } as const
 
     const database = yield* Cloudflare.D1.Database("MainDatabase", {
@@ -109,6 +115,11 @@ export default Alchemy.Stack(
     const websocketHub = Cloudflare.DurableObject("WebSocketHub", { className: "WebSocketHubDO" })
     const siweNonce = Cloudflare.DurableObject("SiweNonce", { className: "SiweNonceDO" })
     const volumeAlertHub = Cloudflare.DurableObject("VolumeAlertHub", { className: "VolumeAlertHubDO" })
+    const counter = Cloudflare.DurableObject("AtomicCounter", { className: "AtomicCounterDO" })
+
+    // Dev stages don't need the */5 cron (it burns Free-plan CPU and KV writes
+    // for a test environment); staging/production keep it.
+    const crons = stage.startsWith("dev") ? undefined : ["*/5 * * * *"]
 
     const worker = yield* Cloudflare.Worker("Api", {
       name: `aetherdex-api-${suffix}`,
@@ -118,7 +129,7 @@ export default Alchemy.Stack(
         date: "2026-06-29",
         flags: ["nodejs_compat", "global_fetch_strictly_public"],
       },
-      crons: ["*/5 * * * *"],
+      ...(crons ? { crons } : {}),
       env: {
         DB: database,
         CACHE: cache,
@@ -127,6 +138,7 @@ export default Alchemy.Stack(
         WEBSOCKET_HUB: websocketHub,
         SIWE_NONCE: siweNonce,
         VOLUME_ALERT_HUB: volumeAlertHub,
+        COUNTER: counter,
         PRICE_QUEUE: priceQueue,
         SETTLE_QUEUE: settlementQueue,
         KEEPER_QUEUE: keeperQueue,
