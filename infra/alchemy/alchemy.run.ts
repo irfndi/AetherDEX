@@ -23,11 +23,11 @@ export default Alchemy.Stack(
   "AetherDEXCloudflare",
   {
     providers: Cloudflare.providers(),
-    // The Cloudflare state-store Durable Object averaged 21.3 ms CPU/request
-    // (#399), over the Free-plan 10 ms limit. Local state keeps that traffic
-    // out of the Workers account; set ALCHEMY_STATE_STORE=cloudflare to opt
-    // back into the remote store.
-    state: process.env.ALCHEMY_STATE_STORE === "cloudflare" ? Cloudflare.state() : Alchemy.localState(),
+    // Default to the durable Cloudflare state store so CI deploys on fresh
+    // runners never lose the stack inventory. ALCHEMY_STATE_STORE=local opts
+    // into a local state directory for one-off local runs (the remote store
+    // averaged 21.3 ms CPU/request in #399, so operators may prefer it).
+    state: process.env.ALCHEMY_STATE_STORE === "local" ? Alchemy.localState() : Cloudflare.state(),
   },
   Effect.gen(function* () {
     const stage = yield* Alchemy.Stage

@@ -386,10 +386,12 @@ function parsePoolSpotPayload(raw: string): { price: string; tick: number } | nu
 }
 
 /**
- * poolSpot TTL exceeds the 5-minute refresh cadence so an unchanged spot is
- * reused instead of rewritten every tick (see the skip-unchanged check below).
+ * Keep the original 120s TTL: keeper handlers trust poolSpot without their own
+ * freshness check, so longer retention could feed a stale tick into TP/SL or
+ * auto-recenter decisions. The skip-unchanged guard below still avoids
+ * duplicate writes within the TTL window (retries / overlapping ticks).
  */
-const POOL_SPOT_TTL_SECONDS = 900
+const POOL_SPOT_TTL_SECONDS = 120
 
 const refreshTopPoolsEffect = (env: CronEnv, chainId: number) =>
   Effect.gen(function* () {
