@@ -5,6 +5,7 @@ import { makeDbLayer } from "../db/client"
 import { getIndexerCursor, setIndexerCursor } from "../db/queries"
 import { parseChainId } from "../lib/chain-id"
 import { runEffect } from "../lib/effect-bridge"
+import { parsePositiveInt } from "../lib/safety-config"
 import { IndexerService, IndexerServiceLive } from "../services/indexer.service"
 import { KVCacheService } from "../services/kv"
 import { V3LiquidityIndexer, V3LiquidityIndexerLive } from "../services/v3-liquidity-indexer.service"
@@ -72,6 +73,8 @@ export interface CronEnv {
   INDEXER_BATCH_SIZE?: string
   V3_INDEXED_POOL_ADDRESSES?: string
   V4_POOL_MANAGER_ADDRESS?: string
+  /** Minutes between price-refresh queue enqueues (must divide the 5-minute cron). */
+  PRICE_REFRESH_INTERVAL_MINUTES?: string
   // Phase 3 volume-spike alerts — optional; absent hub keeps detection-only,
   // absent Telegram credentials keep notifications off (safe defaults).
   VOLUME_ALERT_HUB?: DurableObjectNamespace
@@ -98,14 +101,36 @@ const scheduleCronJob = (ctx: ExecutionContext, logPrefix: string, job: () => Pr
   )
 }
 
+/** Default price-refresh cadence; 15 min keeps Free-plan KV writes under 1k/day. */
+const DEFAULT_PRICE_REFRESH_INTERVAL_MINUTES = 15
+
+/**
+ * True when the price refresh is due for this scheduled tick. The cron fires
+ * every 5 minutes, so an interval of 15 runs at minutes 0/15/30/45 instead of
+ * every tick (cutting queue-driven KV writes 3x).
+ */
+export function priceRefreshDue(scheduledTime: number, intervalMinutes: number): boolean {
+  if (intervalMinutes <= 5) return true
+  return new Date(scheduledTime).getUTCMinutes() % intervalMinutes === 0
+}
+
 export const handleScheduled = async (event: ScheduledEvent, env: CronEnv, ctx: ExecutionContext): Promise<void> => {
   const cron = event.cron
   console.log(`Cron triggered: ${cron} at ${new Date(event.scheduledTime).toISOString()}`)
 
   scheduleCronJob(ctx, "Cron error:", () => refreshTopPools(env))
-  scheduleCronJob(ctx, "Cron price enqueue error:", () => enqueuePriceRefresh(env))
-  scheduleCronJob(ctx, "Cron v3 indexer error:", () => runV3LiquidityIndexer(env))
-  scheduleCronJob(ctx, "Cron Phase 3 indexer error:", () => runPhase3Indexer(env))
+  const priceInterval = parsePositiveInt(env.PRICE_REFRESH_INTERVAL_MINUTES, DEFAULT_PRICE_REFRESH_INTERVAL_MINUTES)
+  if (priceRefreshDue(event.scheduledTime, priceInterval)) {
+    scheduleCronJob(ctx, "Cron price enqueue error:", () => enqueuePriceRefresh(env))
+  }
+  // Skip the Effect/Layer boot entirely when the indexers are disabled — on the
+  // 10 ms Free-plan CPU budget every scheduled job's startup cost counts.
+  if (env.RPC_URL && env.V3_POSITION_MANAGER_ADDRESS) {
+    scheduleCronJob(ctx, "Cron v3 indexer error:", () => runV3LiquidityIndexer(env))
+  }
+  if (isIndexerEnabled(env)) {
+    scheduleCronJob(ctx, "Cron Phase 3 indexer error:", () => runPhase3Indexer(env))
+  }
   scheduleCronJob(ctx, "Cron keeper tick error:", () => runKeeperTick(env))
   scheduleCronJob(ctx, "Cron volume alerts error:", () => runVolumeAlerts(env))
 }
@@ -342,22 +367,49 @@ interface CachedPricePayload {
   priceUsd?: number
 }
 
+interface CachedPoolSpotPayload {
+  price?: unknown
+  tick?: unknown
+}
+
+/** Rewriting unchanged spot payloads every tick burned the KV write budget. */
+function parsePoolSpotPayload(raw: string): { price: string; tick: number } | null {
+  try {
+    const parsed = JSON.parse(raw) as CachedPoolSpotPayload
+    if (typeof parsed.price === "string" && typeof parsed.tick === "number") {
+      return { price: parsed.price, tick: parsed.tick }
+    }
+    return null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Keep the original 120s TTL: keeper handlers trust poolSpot without their own
+ * freshness check, so longer retention could feed a stale tick into TP/SL or
+ * auto-recenter decisions. The skip-unchanged guard below still avoids
+ * duplicate writes within the TTL window (retries / overlapping ticks).
+ */
+const POOL_SPOT_TTL_SECONDS = 120
+
 const refreshTopPoolsEffect = (env: CronEnv, chainId: number) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
     const kvSvc = yield* KVCacheService
 
-    console.log("Refreshing top pools from on-chain")
+    console.log("Refreshing pool spot cache")
 
-    // Top pools by TVL, PLUS every pool that still has a pending TP/SL order or
-    // an active auto-recenter policy: poolSpot is the only spot-price source for
-    // the keeper evaluate handlers, so coverage must not depend on TVL rank.
+    // poolSpot is the only spot-price source for the keeper evaluate handlers,
+    // so refresh ONLY the pools that actually have a pending TP/SL order or an
+    // active auto-recenter policy. The previous top-50-by-TVL sweep rewrote up
+    // to 50 keys every 5 minutes (~14k KV writes/day) with no consumer.
     const pools = (yield* sql`
       SELECT pool_id, token0_address, token1_address, current_tick FROM pools
-      WHERE is_active = 1 AND chain_id = ${chainId} AND (
-        pool_id IN (SELECT pool_id FROM pools WHERE is_active = 1 ORDER BY tvl_usd DESC LIMIT 50)
-        OR pool_id IN (SELECT pool_id FROM tp_sl_orders WHERE chain_id = ${chainId} AND status = 'pending')
-        OR pool_id IN (SELECT pool_id FROM position_policies WHERE chain_id = ${chainId} AND is_active = 1 AND policy_type = 'auto_recenter')
+      WHERE is_active = 1 AND chain_id = ${chainId} AND pool_id IN (
+        SELECT pool_id FROM tp_sl_orders WHERE chain_id = ${chainId} AND status = 'pending'
+        UNION
+        SELECT pool_id FROM position_policies WHERE chain_id = ${chainId} AND is_active = 1 AND policy_type = 'auto_recenter'
       )
     `) as unknown as readonly PoolRefreshRow[]
 
@@ -402,6 +454,17 @@ const refreshTopPoolsEffect = (env: CronEnv, chainId: number) =>
     const priceEntries = yield* Effect.forEach(Array.from(tokenAddresses), readPricePayload, { concurrency: 10 })
     const prices = new Map<string, CachedPricePayload | null>(priceEntries)
 
+    const existingEntries = yield* Effect.forEach(
+      pools,
+      (pool) =>
+        Effect.gen(function* () {
+          const raw = yield* kvSvc.getRaw(env.CACHE, `poolSpot:${pool.pool_id}`)
+          return [pool.pool_id, Option.isNone(raw) ? null : parsePoolSpotPayload(raw.value)] as const
+        }),
+      { concurrency: 10 },
+    )
+    const existingSpots = new Map(existingEntries)
+
     const poolSpotWrites: { poolId: string; payload: string }[] = []
     for (const pool of pools) {
       try {
@@ -416,6 +479,8 @@ const refreshTopPoolsEffect = (env: CronEnv, chainId: number) =>
           const spotPriceX18 = String((numerator * 10n ** 18n) / denominator)
           // Include the pool's current on-chain tick: the auto-recenter handler
           // derives its position/range decision from poolSpot.tick.
+          const existing = existingSpots.get(pool.pool_id) ?? null
+          if (existing && existing.price === spotPriceX18 && existing.tick === pool.current_tick) continue
           poolSpotWrites.push({
             poolId: pool.pool_id,
             payload: JSON.stringify({ price: spotPriceX18, tick: pool.current_tick, updatedAt: Date.now() }),
@@ -432,7 +497,7 @@ const refreshTopPoolsEffect = (env: CronEnv, chainId: number) =>
       poolSpotWrites,
       (write) =>
         kvSvc
-          .putRaw(env.CACHE, `poolSpot:${write.poolId}`, write.payload, 120)
+          .putRaw(env.CACHE, `poolSpot:${write.poolId}`, write.payload, POOL_SPOT_TTL_SECONDS)
           .pipe(
             Effect.catch((error) =>
               Effect.sync(() => console.error(`Failed to write poolSpot for ${write.poolId}:`, error)),
@@ -441,7 +506,9 @@ const refreshTopPoolsEffect = (env: CronEnv, chainId: number) =>
       { concurrency: 20 },
     )
 
-    console.log(`Refreshed ${pools.length} pools, ${tokenAddresses.size} tokens queued`)
+    console.log(
+      `Refreshed ${pools.length} pool(s): ${poolSpotWrites.length} written, ${tokenAddresses.size} tokens queued`,
+    )
   })
 
 export async function refreshTopPools(env: CronEnv): Promise<void> {

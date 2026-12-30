@@ -7,7 +7,7 @@
  * - **NEW: auto-recenter-check: check and queue position rebalances**
  */
 
-import { Effect, Layer } from "effect"
+import { Effect, Layer, Option } from "effect"
 import { SqlClient } from "effect/sql"
 import { createPublicClient, http, type PublicClient } from "viem"
 import { makeDbLayer } from "../db/client"
@@ -795,6 +795,15 @@ export function evaluateTpSlTrigger(input: {
 
 type PriceRefreshEnv = { CACHE: KVNamespace; WEBSOCKET_HUB: DurableObjectNamespace; CHAIN_ID: string }
 
+function readCachedPriceUsd(raw: string): number | null {
+  try {
+    const parsed = JSON.parse(raw) as { priceUsd?: unknown }
+    return typeof parsed.priceUsd === "number" && Number.isFinite(parsed.priceUsd) ? parsed.priceUsd : null
+  } catch {
+    return null
+  }
+}
+
 const refreshOnePriceEffect = (
   token: string,
   env: PriceRefreshEnv,
@@ -809,22 +818,24 @@ const refreshOnePriceEffect = (
     const priceUsd = prices.get(token) ?? 0
     const updatedAt = Date.now()
 
-    // Store in KV with 60s TTL. Chain-scoped key (price:${chainId}:${token})
-    // matches the read/write paths in price.service.ts — an unprefixed key
-    // would collide across chains in the shared CACHE namespace.
-    yield* kvSvc.putRaw(
-      env.CACHE,
-      `price:${env.CHAIN_ID}:${token}`,
-      JSON.stringify({ tokenAddress: token, priceUsd, updatedAt }),
-      60,
-    )
-
     // Publish the refresh to the WebSocket hub so connected clients (PriceTicker)
     // actually receive live updates — without this the /ws/prices route is only a
     // handshake and subscribers never get a price. Only broadcast VALID prices:
     // a failed lookup yields no entry (priceUsd 0), and replacing a ticker's
     // last good value with $0 would be worse than no update at all.
     if (priceUsd > 0) {
+      // Store in KV with 60s TTL. Chain-scoped key (price:${chainId}:${token})
+      // matches the read/write paths in price.service.ts — an unprefixed key
+      // would collide across chains in the shared CACHE namespace. Failed
+      // lookups (priceUsd 0) are not cached, and an unchanged price skips the
+      // write so duplicate/retried messages don't burn the Free KV write quota.
+      const key = `price:${env.CHAIN_ID}:${token}`
+      const cached = yield* kvSvc.getRaw(env.CACHE, key)
+      const cachedPrice = Option.isNone(cached) ? null : readCachedPriceUsd(cached.value)
+      if (cachedPrice !== priceUsd) {
+        yield* kvSvc.putRaw(env.CACHE, key, JSON.stringify({ tokenAddress: token, priceUsd, updatedAt }), 60)
+      }
+
       yield* Effect.tryPromise({
         try: () =>
           hub.fetch(

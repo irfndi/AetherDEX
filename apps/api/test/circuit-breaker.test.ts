@@ -37,7 +37,7 @@ function makeApp(overrides: CircuitBreakerOptions = {}) {
   return app
 }
 
-const post = (app: Hono) => app.request("/boom", { method: "POST" }, { CACHE: env.CACHE })
+const post = (app: Hono) => app.request("/boom", { method: "POST" }, { CACHE: env.CACHE, SAFETY_KV_FALLBACK: "true" })
 
 async function openCircuit(app: Hono): Promise<void> {
   for (let i = 0; i < 3; i++) {
@@ -132,7 +132,8 @@ describe("circuit breaker", () => {
         throw new Error("kaboom")
       },
     )
-    const postThrows = () => app.request("/throws", { method: "POST" }, { CACHE: env.CACHE })
+    const postThrows = () =>
+      app.request("/throws", { method: "POST" }, { CACHE: env.CACHE, SAFETY_KV_FALLBACK: "true" })
 
     const first = await postThrows()
     expect(first.status).toBe(500)
@@ -165,6 +166,18 @@ describe("circuit breaker", () => {
     expect(first.status).toBe(500)
     expect(second.status).toBe(500)
     expect(handlerCalls).toBe(2)
+  })
+
+  it("passes through without KV state when COUNTER is absent and KV fallback is off", async () => {
+    const app = makeApp()
+    const bareEnv = { CACHE: env.CACHE }
+
+    for (let i = 0; i < 4; i++) {
+      expect((await app.request("/boom", { method: "POST" }, bareEnv)).status).toBe(500)
+    }
+    expect(handlerCalls).toBe(4)
+    expect(await env.CACHE.get(STATE_KEY)).toBeNull()
+    expect(await env.CACHE.get(FAILURES_KEY)).toBeNull()
   })
 })
 

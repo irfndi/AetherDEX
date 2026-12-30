@@ -190,6 +190,9 @@
     "VOLUME_ALERT_WINDOW_SECONDS": "300",
     "VOLUME_ALERT_THRESHOLD_USD": "1000000",
     "VOLUME_ALERT_COOLDOWN_SECONDS": "900",
+    // Price-refresh queue cadence (minutes; must divide the */5 cron). 15 min
+    // keeps queue-driven KV writes under the Free plan's 1k writes/day.
+    "PRICE_REFRESH_INTERVAL_MINUTES": "15",
     "ENVIRONMENT": "development"
   },
 
@@ -255,6 +258,7 @@
         "VOLUME_ALERT_WINDOW_SECONDS": "300",
         "VOLUME_ALERT_THRESHOLD_USD": "1000000",
         "VOLUME_ALERT_COOLDOWN_SECONDS": "900",
+        "PRICE_REFRESH_INTERVAL_MINUTES": "15",
         "ENVIRONMENT": "staging"
       },
       "d1_databases": [
@@ -361,6 +365,7 @@
         "VOLUME_ALERT_WINDOW_SECONDS": "300",
         "VOLUME_ALERT_THRESHOLD_USD": "1000000",
         "VOLUME_ALERT_COOLDOWN_SECONDS": "900",
+        "PRICE_REFRESH_INTERVAL_MINUTES": "5",
         "ENVIRONMENT": "production"
       },
       "d1_databases": [

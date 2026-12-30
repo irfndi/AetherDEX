@@ -22,7 +22,8 @@ function makeApp(envVars: Record<string, string> = {}) {
   app.use("*", authMiddleware)
   app.post("/hit", rateLimit(), (c) => c.json({ ok: true }))
   // CHAIN_ID is required for authMiddleware to accept a session (sessions are chain-scoped).
-  const testEnv = { CACHE: env.CACHE, CHAIN_ID: "11155111", ...envVars }
+  // SAFETY_KV_FALLBACK opts into the KV window when COUNTER is not bound.
+  const testEnv = { CACHE: env.CACHE, CHAIN_ID: "11155111", SAFETY_KV_FALLBACK: "true", ...envVars }
   return { app, testEnv }
 }
 
@@ -118,7 +119,29 @@ describe("rate limiter (KV fixed window)", () => {
 
     const { app } = makeApp({ RATE_LIMIT_MAX: "1" })
 
-    expect((await app.request("/hit", { method: "POST" }, { CACHE: brokenKv })).status).toBe(200)
+    expect(
+      (await app.request("/hit", { method: "POST" }, { CACHE: brokenKv, SAFETY_KV_FALLBACK: "true" })).status,
+    ).toBe(200)
+  })
+
+  it("fails open without touching KV when COUNTER is absent and KV fallback is off", async () => {
+    let kvCalls = 0
+    const spyKv = {
+      getWithMetadata: async () => {
+        kvCalls += 1
+        return { value: null, metadata: null }
+      },
+      put: async () => {
+        kvCalls += 1
+      },
+    } as unknown as KVNamespace
+
+    const { app } = makeApp({ RATE_LIMIT_MAX: "1" })
+    const req = () => app.request("/hit", { method: "POST" }, { CACHE: spyKv, CHAIN_ID: "11155111" })
+
+    expect((await req()).status).toBe(200)
+    expect((await req()).status).toBe(200)
+    expect(kvCalls).toBe(0)
   })
 })
 

@@ -23,7 +23,13 @@ import m0005TpSl from "../../migrations/0005_tp_sl_orders.sql?raw"
 import m0006 from "../../migrations/0006_chain_qualified_price_cache.sql?raw"
 import m0007 from "../../migrations/0007_v3_indexer_cursor.sql?raw"
 import m0008 from "../../migrations/0008_tp_sl_onchain_order_id.sql?raw"
-import { type CronEnv, enqueuePriceRefresh, refreshTopPools, runKeeperTick } from "../../src/workers/cron-handler"
+import {
+  type CronEnv,
+  enqueuePriceRefresh,
+  priceRefreshDue,
+  refreshTopPools,
+  runKeeperTick,
+} from "../../src/workers/cron-handler"
 
 const MIGRATIONS = [m0001, m0002, m0003, m0004, m0005PoolKeys, m0005TpSl, m0006, m0007, m0008]
 
@@ -214,6 +220,7 @@ describe("refreshTopPools", () => {
   it("writes poolSpot (with tick) for pools whose tokens have prices", async () => {
     const poolId = poolIdFor(10)
     await seedPool(poolId, { tvlUsd: 100, currentTick: 42 })
+    await seedOrder(700, poolId)
     await seedPrice(TOKEN0, 2)
     await seedPrice(TOKEN1, 1)
 
@@ -232,6 +239,7 @@ describe("refreshTopPools", () => {
     const goodPool = poolIdFor(20)
     const badPool = poolIdFor(21)
     await seedPool(goodPool, { tvlUsd: 100 })
+    await seedOrder(701, goodPool)
     await env.DB.prepare(
       `INSERT OR IGNORE INTO pools
          (chain_id, pool_id, token0_address, token1_address, fee, tick_spacing, hook_address, sqrt_price_x96, current_tick, liquidity, tvl_usd, volume_24h_usd, fees_24h_usd, is_active, created_at, updated_at)
@@ -239,6 +247,7 @@ describe("refreshTopPools", () => {
     )
       .bind(CHAIN_ID, badPool, BAD_TOKEN, TOKEN1)
       .run()
+    await seedOrder(702, badPool)
     await seedPrice(TOKEN0, 2)
     await seedPrice(TOKEN1, 1)
     await env.CACHE.put(`price:${CHAIN_ID}:${BAD_TOKEN}`, "{ this is not json", { expirationTtl: 300 })
@@ -248,6 +257,39 @@ describe("refreshTopPools", () => {
 
     expect(await readPoolSpot(goodPool)).not.toBeNull()
     expect(await readPoolSpot(badPool)).toBeNull()
+  })
+
+  it("does not write poolSpot for active pools without pending orders or policies", async () => {
+    const idlePool = poolIdFor(30)
+    await seedPool(idlePool, { tvlUsd: 100 })
+    await seedPrice(TOKEN0, 2)
+    await seedPrice(TOKEN1, 1)
+
+    const cronEnv = makeCronEnv()
+    await refreshTopPools(cronEnv as CronEnv)
+
+    expect(await readPoolSpot(idlePool)).toBeNull()
+  })
+
+  it("skips rewriting poolSpot when price and tick are unchanged", async () => {
+    const poolId = poolIdFor(40)
+    await seedPool(poolId, { tvlUsd: 100, currentTick: 42 })
+    await seedOrder(703, poolId)
+    await seedPrice(TOKEN0, 2)
+    await seedPrice(TOKEN1, 1)
+    await env.CACHE.put(
+      `poolSpot:${poolId}`,
+      JSON.stringify({ price: String(2n * 10n ** 18n), tick: 42, updatedAt: 1 }),
+      { expirationTtl: 300 },
+    )
+
+    const cronEnv = makeCronEnv()
+    await refreshTopPools(cronEnv as CronEnv)
+
+    const poolSpot = await readPoolSpot(poolId)
+    expect(poolSpot?.price).toBe(String(2n * 10n ** 18n))
+    expect(poolSpot?.tick).toBe(42)
+    expect((poolSpot as { updatedAt?: number } | null)?.updatedAt).toBe(1)
   })
 
   it("writes poolSpot for a pool with a pending order even outside the top-50 by TVL", async () => {
@@ -295,5 +337,21 @@ describe("enqueuePriceRefresh", () => {
     const cronEnv = makeCronEnv({ CHAIN_ID: "not-a-chain" })
     await expect(enqueuePriceRefresh(cronEnv as CronEnv)).resolves.toBeUndefined()
     expect(cronEnv.queues.priceQueue.send).not.toHaveBeenCalled()
+  })
+})
+
+describe("priceRefreshDue", () => {
+  const at = (minute: number) => Date.UTC(2026, 11, 30, 12, minute, 0)
+
+  it("runs every tick when the interval is 5 minutes or less", () => {
+    expect(priceRefreshDue(at(5), 5)).toBe(true)
+    expect(priceRefreshDue(at(10), 1)).toBe(true)
+  })
+
+  it("runs only on interval boundaries for slower cadences", () => {
+    expect(priceRefreshDue(at(0), 15)).toBe(true)
+    expect(priceRefreshDue(at(15), 15)).toBe(true)
+    expect(priceRefreshDue(at(5), 15)).toBe(false)
+    expect(priceRefreshDue(at(25), 15)).toBe(false)
   })
 })
